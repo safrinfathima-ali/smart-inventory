@@ -1,8 +1,11 @@
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
 
+from app.database import get_db
+from app.models.product import Product as ProductDB
 from app.schemas.product import (
-    Product,
+    Product as ProductSchema,
     ProductCreate,
     ProductUpdate,
     QuantityChange,
@@ -13,37 +16,38 @@ router = APIRouter(
     tags=["Products"],
 )
 
-products: dict[int, Product] = {}
-next_id = 1
 
-
-@router.get("", response_model=list[Product])
-def get_products():
-    return list(products.values())
+@router.get("", response_model=list[ProductSchema])
+def get_products(db: Session = Depends(get_db)):
+    return db.query(ProductDB).all()
 
 
 @router.post(
     "",
-    response_model=Product,
+    response_model=ProductSchema,
     status_code=status.HTTP_201_CREATED,
 )
-def create_product(product_data: ProductCreate):
-    global next_id
+def create_product(
+    product_data: ProductCreate,
+    db: Session = Depends(get_db),
+):
+    product = ProductDB(**product_data.model_dump())
 
-    product = Product(
-        id=next_id,
-        **product_data.model_dump(),
-    )
-
-    products[next_id] = product
-    next_id += 1
+    db.add(product)
+    db.commit()
+    db.refresh(product)
 
     return product
 
 
-@router.get("/{product_id}", response_model=Product)
-def get_product(product_id: int):
-    product = products.get(product_id)
+@router.get("/{product_id}", response_model=ProductSchema)
+def get_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+):
+    product = db.query(ProductDB).filter(
+        ProductDB.id == product_id
+    ).first()
 
     if product is None:
         raise HTTPException(
@@ -54,36 +58,48 @@ def get_product(product_id: int):
     return product
 
 
-@router.put("/{product_id}", response_model=Product)
+@router.put("/{product_id}", response_model=ProductSchema)
 def update_product(
     product_id: int,
     product_data: ProductUpdate,
+    db: Session = Depends(get_db),
 ):
-    if product_id not in products:
+    product = db.query(ProductDB).filter(
+        ProductDB.id == product_id
+    ).first()
+
+    if product is None:
         raise HTTPException(
             status_code=404,
             detail="Product not found",
         )
 
-    updated_product = Product(
-        id=product_id,
-        **product_data.model_dump(),
-    )
+    for key, value in product_data.model_dump().items():
+        setattr(product, key, value)
 
-    products[product_id] = updated_product
+    db.commit()
+    db.refresh(product)
 
-    return updated_product
+    return product
 
 
 @router.delete("/{product_id}")
-def delete_product(product_id: int):
-    if product_id not in products:
+def delete_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+):
+    product = db.query(ProductDB).filter(
+        ProductDB.id == product_id
+    ).first()
+
+    if product is None:
         raise HTTPException(
             status_code=404,
             detail="Product not found",
         )
 
-    del products[product_id]
+    db.delete(product)
+    db.commit()
 
     return {
         "message": "Product deleted successfully"
@@ -92,13 +108,16 @@ def delete_product(product_id: int):
 
 @router.patch(
     "/{product_id}/quantity",
-    response_model=Product,
+    response_model=ProductSchema,
 )
 def change_quantity(
     product_id: int,
     quantity_change: QuantityChange,
+    db: Session = Depends(get_db),
 ):
-    product = products.get(product_id)
+    product = db.query(ProductDB).filter(
+        ProductDB.id == product_id
+    ).first()
 
     if product is None:
         raise HTTPException(
@@ -114,10 +133,9 @@ def change_quantity(
             detail="Quantity cannot be negative",
         )
 
-    updated_product = product.model_copy(
-        update={"quantity": new_quantity}
-    )
+    product.quantity = new_quantity
 
-    products[product_id] = updated_product
+    db.commit()
+    db.refresh(product)
 
-    return updated_product
+    return product

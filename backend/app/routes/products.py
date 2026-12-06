@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.product import Product as ProductDB
+from app.models.shopping_item import ShoppingItem
 from app.schemas.product import (
     Product as ProductSchema,
     ProductCreate,
@@ -15,6 +16,26 @@ router = APIRouter(
     prefix="/api/products",
     tags=["Products"],
 )
+
+LOW_STOCK_THRESHOLD = 2
+
+
+def add_to_shopping_if_low(product, db):
+    existing_item = db.query(ShoppingItem).filter(
+        ShoppingItem.product_id == product.id
+    ).first()
+
+    if product.quantity <= LOW_STOCK_THRESHOLD:
+        if existing_item is None:
+            shopping_item = ShoppingItem(
+                product_id=product.id,
+                product_name=product.name,
+            )
+            db.add(shopping_item)
+
+    else:
+        if existing_item is not None:
+            db.delete(existing_item)
 
 
 @router.get("", response_model=list[ProductSchema])
@@ -34,6 +55,10 @@ def create_product(
     product = ProductDB(**product_data.model_dump())
 
     db.add(product)
+    db.flush()
+
+    add_to_shopping_if_low(product, db)
+
     db.commit()
     db.refresh(product)
 
@@ -76,6 +101,8 @@ def update_product(
 
     for key, value in product_data.model_dump().items():
         setattr(product, key, value)
+
+    add_to_shopping_if_low(product, db)
 
     db.commit()
     db.refresh(product)
@@ -134,6 +161,8 @@ def change_quantity(
         )
 
     product.quantity = new_quantity
+
+    add_to_shopping_if_low(product, db)
 
     db.commit()
     db.refresh(product)

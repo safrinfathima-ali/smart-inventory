@@ -4,6 +4,7 @@ import {
   Search, Sun, Moon, Plus, TrendingUp, AlertTriangle, PackageCheck, Menu, X,
 } from 'lucide-react'
 import Inventory from './pages/Inventory'
+import ShoppingList from './pages/ShoppingList'
 import { useInventory } from './context/InventoryContext'
 import type { Product } from './context/InventoryContext'
 
@@ -11,7 +12,7 @@ const navigation = [
   { name: 'Dashboard', icon: LayoutDashboard },
   { name: 'Inventory', icon: Package },
   { name: 'Expiry Tracker', icon: CalendarClock },
-  { name: 'Shopping', icon: ShoppingCart },
+  { name: 'Shopping List', icon: ShoppingCart },
   { name: 'Notifications', icon: Bell },
 ]
 
@@ -61,7 +62,7 @@ function App() {
             </header>
             {searchOpen && <div className="border-b border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"><input autoFocus value={searchQuery} onChange={event => setSearchQuery(event.target.value)} placeholder="Search inventory by product name..." className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-green-500 dark:border-slate-700 dark:bg-slate-800" /><p className="mt-2 text-xs text-slate-500">Search results appear on the Inventory page.</p></div>}
 
-            {activePage === 'Inventory' ? <Inventory /> : activePage === 'Dashboard' ? (
+            {activePage === 'Inventory' ? <Inventory /> : activePage === 'Shopping List' ? <ShoppingList /> : activePage === 'Dashboard' ? (
               <div className="mx-auto max-w-7xl p-5 md:p-8">
                 <div className="mb-8 flex flex-wrap items-center justify-between gap-4"><div><h2 className="text-2xl font-bold">Greeting 👋</h2><p className="mt-1 text-sm text-slate-500">Here's what's happening with your household inventory.</p></div><button onClick={addFromDashboard} className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-green-700"><Plus size={18} />Add product</button></div>
                 <div className="mb-8 grid gap-5 sm:grid-cols-2 xl:grid-cols-4"><DashboardStat title="Total Products" value={products.length.toString()} note="Items in inventory" icon={Package} color="bg-green-100 text-green-700" /><DashboardStat title="Expiring Soon" value={expiringProducts.length.toString().padStart(2, '0')} note="Within 7 days" icon={CalendarClock} color="bg-amber-100 text-amber-700" /><DashboardStat title="Low Stock" value={lowStock.toString().padStart(2, '0')} note="2 units or fewer" icon={AlertTriangle} color="bg-red-100 text-red-700" /><DashboardStat title="Inventory Value" value={`₹${Math.round(inventoryValue).toLocaleString('en-IN')}`} note="Current quantity × price" icon={TrendingUp} color="bg-blue-100 text-blue-700" /></div>

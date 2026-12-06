@@ -1,12 +1,15 @@
-
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import Base, engine
+
 from app.models.product import Product
+from app.models.shopping_item import ShoppingItem
+
 from app.routes.products import router as products_router
+from app.routes.shopping import router as shopping_router
 
 
 @asynccontextmanager
@@ -38,6 +41,7 @@ app.add_middleware(
 
 
 app.include_router(products_router)
+app.include_router(shopping_router)
 
 
 @app.get("/")

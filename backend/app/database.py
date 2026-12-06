@@ -29,3 +29,10 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# Register database models
+from app.models.product import Product
+from app.models.shopping_item import ShoppingItem
+
+Base.metadata.create_all(bind=engine)

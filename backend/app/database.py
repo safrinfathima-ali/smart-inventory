@@ -34,5 +34,6 @@ def get_db():
 # Register database models
 from app.models.product import Product
 from app.models.shopping_item import ShoppingItem
+from app.models.purchase import Purchase
 
 Base.metadata.create_all(bind=engine)

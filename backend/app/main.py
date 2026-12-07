@@ -1,3 +1,4 @@
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -7,9 +8,11 @@ from app.database import Base, engine
 
 from app.models.product import Product
 from app.models.shopping_item import ShoppingItem
+from app.models.purchase import Purchase
 
 from app.routes.products import router as products_router
 from app.routes.shopping import router as shopping_router
+from app.routes.spending import router as spending_router
 
 
 @asynccontextmanager
@@ -26,6 +29,7 @@ app = FastAPI(
 )
 
 
+# CORS configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -40,8 +44,10 @@ app.add_middleware(
 )
 
 
+# Register API routes
 app.include_router(products_router)
 app.include_router(shopping_router)
+app.include_router(spending_router)
 
 
 @app.get("/")

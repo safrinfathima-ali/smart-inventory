@@ -22,7 +22,7 @@ type InventoryContextValue = {
   addProduct: (product: ProductInput) => Promise<void>
   editProduct: (id: number, product: ProductInput) => Promise<void>
   deleteProduct: (id: number) => Promise<void>
-  updateQuantity: (id: number, amount: number) => Promise<void>
+  updateQuantity: (id: number, amount: number) => Promise<boolean>
   addFormRequest: number
   requestAddProduct: () => void
   searchQuery: string
@@ -53,7 +53,6 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const addProduct = async (product: ProductInput) => {
     try {
       const response = await api.post<Product>('/products', product)
-
       setProducts(current => [...current, response.data])
     } catch (error) {
       console.error('Failed to add product:', error)
@@ -63,15 +62,10 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   const editProduct = async (id: number, product: ProductInput) => {
     try {
-      const response = await api.put<Product>(
-        `/products/${id}`,
-        product
-      )
+      const response = await api.put<Product>(`/products/${id}`, product)
 
       setProducts(current =>
-        current.map(item =>
-          item.id === id ? response.data : item
-        )
+        current.map(item => item.id === id ? response.data : item)
       )
     } catch (error) {
       console.error('Failed to update product:', error)
@@ -82,17 +76,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
   const deleteProduct = async (id: number) => {
     try {
       await api.delete(`/products/${id}`)
-
-      setProducts(current =>
-        current.filter(item => item.id !== id)
-      )
+      setProducts(current => current.filter(item => item.id !== id))
     } catch (error) {
       console.error('Failed to delete product:', error)
       alert('Could not delete product.')
     }
   }
 
-  const updateQuantity = async (id: number, amount: number) => {
+  const updateQuantity = async (id: number, amount: number): Promise<boolean> => {
     try {
       const response = await api.patch<Product>(
         `/products/${id}/quantity`,
@@ -100,13 +91,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       )
 
       setProducts(current =>
-        current.map(item =>
-          item.id === id ? response.data : item
-        )
+        current.map(item => item.id === id ? response.data : item)
       )
+
+      return true
     } catch (error) {
       console.error('Failed to update quantity:', error)
       alert('Could not update quantity. Check the stock level.')
+      return false
     }
   }
 
@@ -119,8 +111,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         deleteProduct,
         updateQuantity,
         addFormRequest,
-        requestAddProduct: () =>
-          setAddFormRequest(value => value + 1),
+        requestAddProduct: () => setAddFormRequest(value => value + 1),
         searchQuery,
         setSearchQuery,
       }}
@@ -134,9 +125,7 @@ export function useInventory() {
   const context = useContext(InventoryContext)
 
   if (!context) {
-    throw new Error(
-      'useInventory must be used inside InventoryProvider'
-    )
+    throw new Error('useInventory must be used inside InventoryProvider')
   }
 
   return context

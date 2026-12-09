@@ -9,10 +9,12 @@ from app.database import Base, engine
 from app.models.product import Product
 from app.models.shopping_item import ShoppingItem
 from app.models.purchase import Purchase
+from app.models.notification import Notification
 
 from app.routes.products import router as products_router
 from app.routes.shopping import router as shopping_router
 from app.routes.spending import router as spending_router
+from app.routes.notifications import router as notifications_router
 
 
 @asynccontextmanager
@@ -48,7 +50,7 @@ app.add_middleware(
 app.include_router(products_router)
 app.include_router(shopping_router)
 app.include_router(spending_router)
-
+app.include_router(notifications_router)
 
 @app.get("/")
 def home():

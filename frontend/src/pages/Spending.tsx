@@ -69,6 +69,9 @@ const money = (value: number) =>
     maximumFractionDigits: 2,
   })}`
 
+const fieldClass =
+  'w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-green-600 dark:border-slate-700 dark:bg-slate-800'
+
 function parseReceipt(text: string): ReceiptItem[] {
   const ignored = [
     'subtotal', 'grand total', 'total', 'tax', 'gst', 'cgst',
@@ -95,7 +98,7 @@ function parseReceipt(text: string): ReceiptItem[] {
     if (!match || match.index === undefined) return
 
     const name = line.slice(0, match.index)
-      .replace(/^[\d.*#\-\s]+/, '')
+      .replace(/^[\d.\*#\-\s]+/, '')
       .replace(/[|:;]+$/, '')
       .trim()
 
@@ -163,6 +166,43 @@ function extractStore(text: string): string {
   )
 
   return store ? 'DMart' : 'Receipt'
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+        {label}
+      </span>
+      {children}
+    </label>
+  )
+}
+
+function SummaryCard({
+  title,
+  value,
+  icon: Icon,
+}: {
+  title: string
+  value: string
+  icon: typeof Wallet
+}) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-slate-500">{title}</span>
+        <Icon size={18} className="text-green-600" />
+      </div>
+      <p className="mt-2 text-xl font-bold">{value}</p>
+    </div>
+  )
 }
 
 function Spending() {
@@ -919,137 +959,177 @@ function Spending() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px] text-left text-sm">
-              <thead>
-                <tr className="border-b text-xs text-slate-400 dark:border-slate-800">
-                  <th className="pb-3">Product</th>
-                  <th className="pb-3">Category</th>
-                  <th className="pb-3">Date</th>
-                  <th className="pb-3">Platform</th>
-                  <th className="pb-3">Amount</th>
-                  <th className="pb-3">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {purchases.map(purchase => (
-                  <tr key={purchase.id} className="border-b dark:border-slate-800">
-                    <td className="py-4 font-semibold">
-                      {purchase.product_name}
-                      <span className="block text-xs font-normal text-slate-500">
+            {purchases.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">
+                No purchases recorded yet. Add a purchase or scan a receipt.
+              </p>
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800">
+                    <th className="pb-3 font-medium">Product</th>
+                    <th className="pb-3 font-medium">Category</th>
+                    <th className="pb-3 font-medium">Qty</th>
+                    <th className="pb-3 font-medium">Date</th>
+                    <th className="pb-3 text-right font-medium">Total</th>
+                    <th className="pb-3 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {purchases.map(purchase => (
+                    <tr key={purchase.id}>
+                      <td className="py-3.5 pr-4 font-medium">
+                        <div>{purchase.product_name}</div>
+                        {purchase.platform && (
+                          <div className="text-xs text-slate-400">
+                            {purchase.platform}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 pr-4 text-slate-600 dark:text-slate-300">
+                        {purchase.category}
+                      </td>
+                      <td className="py-3.5 pr-4 text-slate-600 dark:text-slate-300">
                         {purchase.quantity} {purchase.unit}
-                      </span>
-                    </td>
-                    <td className="py-4 text-slate-500">{purchase.category}</td>
-                    <td className="py-4 text-slate-500">{purchase.purchase_date}</td>
-                    <td className="py-4 text-slate-500">{purchase.platform || 'Manual'}</td>
-                    <td className="py-4 font-semibold">{money(purchase.total_price)}</td>
-                    <td className="py-4">
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={() => openEditForm(purchase)}
-                          className="rounded-lg p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950"
-                          aria-label={`Edit ${purchase.product_name}`}
-                        >
-                          <Pencil size={17} />
-                        </button>
-
-                        <button
-                          onClick={() => void deletePurchase(purchase.id)}
-                          className="rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-                          aria-label={`Delete ${purchase.product_name}`}
-                        >
-                          <Trash2 size={17} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-
-                {purchases.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-12 text-center text-slate-500">
-                      No purchases yet. Add your first purchase!
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                      </td>
+                      <td className="py-3.5 pr-4 text-slate-600 dark:text-slate-300">
+                        {purchase.purchase_date}
+                      </td>
+                      <td className="py-3.5 pr-4 text-right font-semibold">
+                        {money(purchase.total_price)}
+                      </td>
+                      <td className="py-3.5 text-right">
+                        <div className="inline-flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditForm(purchase)}
+                            aria-label="Edit purchase"
+                            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Pencil size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deletePurchase(purchase.id)}
+                            aria-label="Delete purchase"
+                            className="rounded-lg p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </section>
 
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h3 className="mb-5 font-bold">Category-wise Spending</h3>
-          <div className="space-y-5">
-            {categoryTotals.map(([category, amount]) => (
-              <div key={category}>
-                <div className="mb-2 flex justify-between gap-2 text-sm">
-                  <span>{category}</span>
-                  <strong>{money(amount)}</strong>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                  <div
-                    className="h-full rounded-full bg-green-500"
-                    style={{
-                      width: `${summary.total_spending > 0
-                        ? Math.min(100, amount / summary.total_spending * 100)
-                        : 0}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-            {categoryTotals.length === 0 && (
-              <p className="text-sm text-slate-500">No spending data available.</p>
-            )}
-          </div>
+          <h3 className="mb-5 font-bold">Spending by Category</h3>
+
+          {categoryTotals.length === 0 ? (
+            <p className="py-8 text-center text-sm text-slate-500">
+              No category data yet.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {categoryTotals.map(([category, amount]) => {
+                const percent =
+                  summary.total_spending > 0
+                    ? Math.min(100, (amount / summary.total_spending) * 100)
+                    : 0
+
+                return (
+                  <div key={category}>
+                    <div className="mb-1 flex justify-between text-sm">
+                      <span className="font-medium">{category}</span>
+                      <span className="font-semibold">{money(amount)}</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-green-600"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </section>
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/50 p-4">
-          <div className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-slate-900">
-            <div className="mb-6 flex items-center justify-between">
-              <h3 className="text-xl font-bold">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-5 flex items-center justify-between">
+              <h3 className="text-lg font-bold">
                 {editingId !== null ? 'Edit Purchase' : 'Add Purchase'}
               </h3>
-              <button onClick={closeForm} disabled={saving} aria-label="Close form">
+              <button
+                type="button"
+                onClick={closeForm}
+                aria-label="Close form"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={savePurchase} className="space-y-4">
+            <form onSubmit={e => void savePurchase(e)} className="space-y-4">
               <Field label="Product Name">
                 <input
                   required
-                  maxLength={200}
                   value={form.product_name}
-                  onChange={event => setForm({ ...form, product_name: event.target.value })}
-                  placeholder="e.g. Amul Milk"
+                  onChange={e =>
+                    setForm(prev => ({ ...prev, product_name: e.target.value }))
+                  }
+                  placeholder="e.g. Basmati Rice"
                   className={fieldClass}
                 />
               </Field>
 
-              <Field label="Category">
-                <select
-                  value={form.category}
-                  onChange={event => setForm({ ...form, category: event.target.value })}
-                  className={fieldClass}
-                >
-                  {categories.map(category => (
-                    <option key={category}>{category}</option>
-                  ))}
-                </select>
-              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Category">
+                  <select
+                    value={form.category}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, category: e.target.value }))
+                    }
+                    className={fieldClass}
+                  >
+                    {categories.map(category => (
+                      <option key={category}>{category}</option>
+                    ))}
+                  </select>
+                </Field>
 
-              <div className="grid grid-cols-2 gap-4">
+                <Field label="Purchase Date">
+                  <input
+                    type="date"
+                    max={today()}
+                    value={form.purchase_date}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, purchase_date: e.target.value }))
+                    }
+                    className={fieldClass}
+                  />
+                </Field>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
                 <Field label="Quantity">
                   <input
-                    required
                     type="number"
                     min="0.01"
                     step="any"
+                    required
                     value={form.quantity}
-                    onChange={event => setForm({ ...form, quantity: event.target.value })}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, quantity: e.target.value }))
+                    }
                     className={fieldClass}
                   />
                 </Field>
@@ -1057,7 +1137,9 @@ function Spending() {
                 <Field label="Unit">
                   <select
                     value={form.unit}
-                    onChange={event => setForm({ ...form, unit: event.target.value })}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, unit: e.target.value }))
+                    }
                     className={fieldClass}
                   >
                     {units.map(unit => (
@@ -1065,75 +1147,62 @@ function Spending() {
                     ))}
                   </select>
                 </Field>
+
+                <Field label="Unit Price (₹)">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={form.unit_price}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, unit_price: e.target.value }))
+                    }
+                    placeholder="0.00"
+                    className={fieldClass}
+                  />
+                </Field>
               </div>
 
-              <Field label="Price per unit (₹)">
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.unit_price}
-                  onChange={event => setForm({ ...form, unit_price: event.target.value })}
-                  className={fieldClass}
-                />
-              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Store / Platform">
+                  <input
+                    value={form.platform}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, platform: e.target.value }))
+                    }
+                    placeholder="Optional"
+                    className={fieldClass}
+                  />
+                </Field>
 
-              <div className="rounded-xl bg-green-50 p-4 dark:bg-green-950/30">
-                <p className="text-sm text-green-700 dark:text-green-400">Total price</p>
-                <p className="mt-1 text-xl font-bold text-green-700 dark:text-green-400">
-                  {money((Number(form.quantity) || 0) * (Number(form.unit_price) || 0))}
-                </p>
+                <Field label="Bill Reference">
+                  <input
+                    value={form.bill_reference}
+                    onChange={e =>
+                      setForm(prev => ({ ...prev, bill_reference: e.target.value }))
+                    }
+                    placeholder="Optional"
+                    className={fieldClass}
+                  />
+                </Field>
               </div>
 
-              <Field label="Purchase Date">
-                <input
-                  required
-                  type="date"
-                  max={today()}
-                  value={form.purchase_date}
-                  onChange={event => setForm({ ...form, purchase_date: event.target.value })}
-                  className={fieldClass}
-                />
-              </Field>
-
-              <Field label="Shopping Platform (optional)">
-                <input
-                  maxLength={100}
-                  value={form.platform}
-                  onChange={event => setForm({ ...form, platform: event.target.value })}
-                  placeholder="e.g. Zepto, Amazon, Local Store"
-                  className={fieldClass}
-                />
-              </Field>
-
-              <Field label="Bill / Order Reference (optional)">
-                <input
-                  maxLength={200}
-                  value={form.bill_reference}
-                  onChange={event => setForm({ ...form, bill_reference: event.target.value })}
-                  placeholder="Enter bill or order number"
-                  className={fieldClass}
-                />
-              </Field>
-
-              <div className="flex gap-3 pt-3">
+              <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
                   onClick={closeForm}
                   disabled={saving}
-                  className="flex-1 rounded-xl border py-3 text-sm font-semibold dark:border-slate-700"
+                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="flex-1 rounded-xl bg-green-600 py-3 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+                  className="rounded-xl bg-green-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
                 >
-                  {saving
-                    ? editingId !== null ? 'Updating...' : 'Saving...'
-                    : editingId !== null ? 'Update Purchase' : 'Save Purchase'}
+                  {saving ? 'Saving...' : 'Save Purchase'}
                 </button>
               </div>
             </form>
@@ -1143,45 +1212,5 @@ function Spending() {
     </div>
   )
 }
-
-function SummaryCard({
-  title,
-  value,
-  icon: Icon,
-}: {
-  title: string
-  value: string
-  icon: typeof Wallet
-}) {
-  return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div className="mb-4 flex items-center justify-between">
-        <p className="text-sm text-slate-500">{title}</p>
-        <div className="rounded-xl bg-green-100 p-2.5 text-green-700">
-          <Icon size={20} />
-        </div>
-      </div>
-      <h3 className="text-2xl font-bold">{value}</h3>
-    </div>
-  )
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div>
-      <label className="mb-1 block text-sm font-medium">{label}</label>
-      {children}
-    </div>
-  )
-}
-
-const fieldClass =
-  'w-full rounded-xl border border-slate-200 bg-white p-3 text-sm outline-none focus:border-green-500 dark:border-slate-700 dark:bg-slate-800'
 
 export default Spending

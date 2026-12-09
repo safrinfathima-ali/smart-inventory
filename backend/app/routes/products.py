@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.product import Product as ProductDB
 from app.models.shopping_item import ShoppingItem
+from app.models.notification import Notification
+
 from app.schemas.product import (
     Product as ProductSchema,
     ProductCreate,
@@ -21,21 +23,100 @@ LOW_STOCK_THRESHOLD = 2
 
 
 def add_to_shopping_if_low(product, db):
+    if product.quantity > LOW_STOCK_THRESHOLD:
+        return
+
     existing_item = db.query(ShoppingItem).filter(
         ShoppingItem.product_id == product.id
     ).first()
 
-    if product.quantity <= LOW_STOCK_THRESHOLD:
-        if existing_item is None:
-            shopping_item = ShoppingItem(
-                product_id=product.id,
-                product_name=product.name,
-            )
-            db.add(shopping_item)
+    if existing_item is None:
+        existing_item = db.query(ShoppingItem).filter(
+            ShoppingItem.product_name.ilike(product.name)
+        ).first()
 
-    else:
-        if existing_item is not None:
-            db.delete(existing_item)
+    if existing_item is None:
+        shopping_item = ShoppingItem(
+            product_id=product.id,
+            product_name=product.name,
+            required_quantity=1,
+            unit=product.unit,
+            is_purchased=False,
+        )
+        db.add(shopping_item)
+
+    elif existing_item.is_purchased:
+        existing_item.is_purchased = False
+        existing_item.required_quantity = 1
+        return
+
+    existing_item = db.query(ShoppingItem).filter(
+        ShoppingItem.product_id == product.id
+    ).first()
+
+    if existing_item is None:
+        existing_item = db.query(ShoppingItem).filter(
+            ShoppingItem.product_name.ilike(product.name)
+        ).first()
+
+    if existing_item is None:
+        shopping_item = ShoppingItem(
+            product_id=product.id,
+            product_name=product.name,
+            required_quantity=1,
+            unit=product.unit,
+        )
+        db.add(shopping_item)
+
+
+def check_stock_notification(product, old_quantity, db):
+    new_quantity = product.quantity
+
+    if new_quantity <= 0 and old_quantity > 0:
+        notification = Notification(
+            title="Out of Stock",
+            message=f"{product.name} is currently out of stock.",
+            type="out_of_stock",
+        )
+        db.add(notification)
+
+    elif (
+        0 < new_quantity <= LOW_STOCK_THRESHOLD
+        and (
+            old_quantity <= 0
+            or old_quantity > LOW_STOCK_THRESHOLD
+        )
+    ):
+        notification = Notification(
+            title="Low Stock Alert",
+            message=(
+                f"Only {new_quantity:g} {product.unit} "
+                f"of {product.name} remaining."
+            ),
+            type="low_stock",
+        )
+        db.add(notification)
+
+
+def check_initial_stock_notification(product, db):
+    if product.quantity <= 0:
+        notification = Notification(
+            title="Out of Stock",
+            message=f"{product.name} is currently out of stock.",
+            type="out_of_stock",
+        )
+        db.add(notification)
+
+    elif product.quantity <= LOW_STOCK_THRESHOLD:
+        notification = Notification(
+            title="Low Stock Alert",
+            message=(
+                f"Only {product.quantity:g} {product.unit} "
+                f"of {product.name} remaining."
+            ),
+            type="low_stock",
+        )
+        db.add(notification)
 
 
 @router.get("", response_model=list[ProductSchema])
@@ -58,6 +139,7 @@ def create_product(
     db.flush()
 
     add_to_shopping_if_low(product, db)
+    check_initial_stock_notification(product, db)
 
     db.commit()
     db.refresh(product)
@@ -99,10 +181,13 @@ def update_product(
             detail="Product not found",
         )
 
+    old_quantity = product.quantity
+
     for key, value in product_data.model_dump().items():
         setattr(product, key, value)
 
     add_to_shopping_if_low(product, db)
+    check_stock_notification(product, old_quantity, db)
 
     db.commit()
     db.refresh(product)
@@ -152,7 +237,8 @@ def change_quantity(
             detail="Product not found",
         )
 
-    new_quantity = product.quantity + quantity_change.amount
+    old_quantity = product.quantity
+    new_quantity = old_quantity + quantity_change.amount
 
     if new_quantity < 0:
         raise HTTPException(
@@ -163,6 +249,7 @@ def change_quantity(
     product.quantity = new_quantity
 
     add_to_shopping_if_low(product, db)
+    check_stock_notification(product, old_quantity, db)
 
     db.commit()
     db.refresh(product)

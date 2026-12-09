@@ -18,41 +18,94 @@ const emptyForm = {
 }
 
 type LookupProduct = {
-  name?: string
-  brand?: string
-  category?: string
+  name: string
+  brand: string
+  category: string
+  packageQuantity: string
+  imageUrl: string
+}
+
+function getCategory(categoryText: string): string {
+  const text = categoryText.toLowerCase()
+
+  if (/dairy|milk|cheese|yogurt|butter/.test(text)) return 'Dairy'
+  if (/bread|bakery|pastry/.test(text)) return 'Bakery'
+  if (/beverage|drink|juice|water|soda/.test(text)) return 'Beverages'
+  if (/vegetable|tomato|potato|onion/.test(text)) return 'Vegetables'
+  if (/grocery|groceries/.test(text)) return 'Groceries'
+
+  return ''
 }
 
 async function lookupBarcode(barcode: string): Promise<LookupProduct | null> {
+  const controller = new AbortController()
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000)
+
   try {
+    const fields = [
+      'code',
+      'product_name',
+      'product_name_en',
+      'brands',
+      'categories',
+      'categories_tags',
+      'quantity',
+      'image_front_url',
+    ].join(',')
+
     const response = await fetch(
-      `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json`
+      `https://world.openfoodfacts.org/api/v3/product/${encodeURIComponent(barcode)}?fields=${fields}`,
+      {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+        },
+      }
     )
 
-    if (!response.ok) return null
+    if (response.status === 429) {
+      throw new Error('Too many barcode lookups. Please wait a minute and try again.')
+    }
+
+    if (!response.ok) {
+  throw new Error(
+    `Open Food Facts API error: HTTP ${response.status} - ${response.statusText}`
+  )
+}
 
     const data = await response.json()
 
-    if (data.status !== 1 || !data.product) return null
+    if (
+      !data.product ||
+      !String(data.status || '').startsWith('success')
+    ) {
+      return null
+    }
 
     const product = data.product
 
-    const categoryText = `${product.categories || ''} ${(product.categories_tags || []).join(' ')}`.toLowerCase()
-
-    let category = 'Groceries'
-
-    if (/dairy|milk|cheese|yogurt|butter/.test(categoryText)) category = 'Dairy'
-    else if (/bread|bakery|pastry/.test(categoryText)) category = 'Bakery'
-    else if (/beverage|drink|juice|water|soda/.test(categoryText)) category = 'Beverages'
-    else if (/vegetable|tomato|potato|onion/.test(categoryText)) category = 'Vegetables'
+    const categoryText = [
+      product.categories || '',
+      ...(Array.isArray(product.categories_tags)
+        ? product.categories_tags
+        : []),
+    ].join(' ')
 
     return {
-      name: product.product_name || product.product_name_en || '',
-      brand: product.brands || '',
-      category,
+      name: String(
+        product.product_name || product.product_name_en || ''
+      ).trim(),
+
+      brand: String(product.brands || '').trim(),
+
+      category: getCategory(categoryText),
+
+      packageQuantity: String(product.quantity || '').trim(),
+
+      imageUrl: String(product.image_front_url || '').trim(),
     }
-  } catch {
-    return null
+  } finally {
+    window.clearTimeout(timeoutId)
   }
 }
 
@@ -65,7 +118,7 @@ function Inventory() {
     updateQuantity,
     addFormRequest,
     searchQuery,
-    setSearchQuery
+    setSearchQuery,
   } = useInventory()
 
   const [category, setCategory] = useState('All')
@@ -76,6 +129,9 @@ function Inventory() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [scanError, setScanError] = useState('')
   const [lookupStatus, setLookupStatus] = useState('')
+  const [lookupError, setLookupError] = useState('')
+  const [lookupImage, setLookupImage] = useState('')
+  const [packageQuantity, setPackageQuantity] = useState('')
   const [lookingUp, setLookingUp] = useState(false)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -87,6 +143,9 @@ function Inventory() {
       setForm(emptyForm)
       setFormError('')
       setLookupStatus('')
+      setLookupError('')
+      setLookupImage('')
+      setPackageQuantity('')
       setShowForm(true)
     }
   }, [addFormRequest])
@@ -99,40 +158,86 @@ function Inventory() {
 
     const reader = new BrowserMultiFormatReader()
 
-    reader.decodeFromVideoDevice(undefined, videoRef.current, (result, _error, controls) => {
-      scannerControls.current = controls
+    reader.decodeFromVideoDevice(
+      undefined,
+      videoRef.current,
+      (result, _error, controls) => {
+        scannerControls.current = controls
 
-      if (!active || !result) return
+        if (!active || !result) return
 
-      const barcode = result.getText()
+        const barcode = result.getText()
 
-      active = false
-      controls.stop()
-      scannerControls.current = null
-      setScannerOpen(false)
-      setForm(current => ({ ...current, barcode }))
-      setLookupStatus(`Barcode ${barcode} scanned. Looking up product...`)
-      setLookingUp(true)
+        active = false
+        controls.stop()
+        scannerControls.current = null
+        setScannerOpen(false)
 
-      void lookupBarcode(barcode).then(found => {
-        if (found) {
-          setForm(current => ({
-            ...current,
-            name: found.name || current.name,
-            brand: found.brand || current.brand,
-            category: found.category || current.category,
-          }))
+        setForm(current => ({
+          ...current,
+          barcode,
+          category: '',
+        }))
 
-          setLookupStatus(found.name
-            ? `Product found: ${found.name}. Check the details and enter quantity, expiry date and price.`
-            : 'Barcode found, but the product name is missing in the database. Enter it manually.')
-        } else {
-          setLookupStatus('Barcode scanned, but product details were not found. Enter the product name manually.')
-        }
-      }).finally(() => setLookingUp(false))
-    }).catch(() => {
+        setLookupStatus(`Barcode ${barcode} scanned. Looking up product...`)
+        setLookupError('')
+        setLookupImage('')
+        setPackageQuantity('')
+        setLookingUp(true)
+
+        void lookupBarcode(barcode)
+          .then(found => {
+            if (!found) {
+              setLookupStatus(
+                'No product record was found for this barcode. Please enter the product details manually.'
+              )
+              return
+            }
+
+            setForm(current => ({
+              ...current,
+              name: found.name || current.name,
+              brand: found.brand || current.brand,
+              category: found.category || '',
+            }))
+
+            setLookupImage(
+              found.imageUrl.startsWith('https://') ||
+              found.imageUrl.startsWith('http://')
+                ? found.imageUrl
+                : ''
+            )
+
+            setPackageQuantity(found.packageQuantity)
+
+            if (found.name || found.brand || found.category) {
+              setLookupStatus(
+                'Product information found! Please check the details and enter your inventory quantity, expiry date and price.'
+              )
+            } else {
+              setLookupStatus(
+                'A barcode record was found, but product details are incomplete. Please fill in the missing fields.'
+              )
+            }
+          })
+          .catch(error => {
+            setLookupError(
+              error instanceof Error && error.name === 'AbortError'
+                ? 'The product lookup took too long. Please try again or enter the details manually.'
+                : error instanceof Error
+                  ? error.message
+                  : 'Could not contact the product database. Please enter the details manually.'
+            )
+          })
+          .finally(() => {
+            setLookingUp(false)
+          })
+      }
+    ).catch(() => {
       if (active) {
-        setScanError('Could not start the camera. Allow camera permission and use localhost or HTTPS.')
+        setScanError(
+          'Could not start the camera. Allow camera permission and use localhost or HTTPS.'
+        )
       }
     })
 
@@ -143,20 +248,29 @@ function Inventory() {
     }
   }, [scannerOpen])
 
-  const filteredProducts = useMemo(() => products.filter(product => {
-    const searchText = `${product.name} ${product.brand || ''} ${product.barcode || ''}`.toLowerCase()
+  const filteredProducts = useMemo(
+    () =>
+      products.filter(product => {
+        const searchText =
+          `${product.name} ${product.brand || ''} ${product.barcode || ''}`.toLowerCase()
 
-    const matchesSearch = searchText.includes(searchQuery.toLowerCase())
-    const matchesCategory = category === 'All' || product.category === category
+        const matchesSearch = searchText.includes(searchQuery.toLowerCase())
+        const matchesCategory =
+          category === 'All' || product.category === category
 
-    return matchesSearch && matchesCategory
-  }), [products, searchQuery, category])
+        return matchesSearch && matchesCategory
+      }),
+    [products, searchQuery, category]
+  )
 
   const openAddForm = () => {
     setEditingId(null)
     setForm(emptyForm)
     setFormError('')
     setLookupStatus('')
+    setLookupError('')
+    setLookupImage('')
+    setPackageQuantity('')
     setShowForm(true)
   }
 
@@ -176,10 +290,11 @@ function Inventory() {
     })
 
     setLookupStatus('')
+    setLookupError('')
+    setLookupImage('')
+    setPackageQuantity('')
     setShowForm(true)
   }
-
-  // FRONTEND FORM VALIDATION
 
   const saveProduct = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -254,6 +369,8 @@ function Inventory() {
     setForm(emptyForm)
     setFormError('')
     setScannerOpen(false)
+    setLookupImage('')
+    setPackageQuantity('')
   }
 
   const handleDelete = (id: number) => {
@@ -265,18 +382,19 @@ function Inventory() {
   const quantityNumber = Number(form.quantity)
   const unitPriceNumber = Number(form.price)
 
-  const totalPrice = Number.isFinite(quantityNumber) && Number.isFinite(unitPriceNumber)
-    ? quantityNumber * unitPriceNumber
-    : 0
+  const totalPrice =
+    Number.isFinite(quantityNumber) && Number.isFinite(unitPriceNumber)
+      ? quantityNumber * unitPriceNumber
+      : 0
 
-  const money = (value: number) => value.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  })
+  const money = (value: number) =>
+    value.toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
 
   return (
     <div className="mx-auto max-w-7xl p-5 md:p-8">
-
       <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold">Inventory Management</h2>
@@ -285,20 +403,33 @@ function Inventory() {
           </p>
         </div>
 
-        <button onClick={openAddForm} className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white hover:bg-green-700">
-          <Plus size={18} />Add Product
+        <button
+          onClick={openAddForm}
+          className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white hover:bg-green-700"
+        >
+          <Plus size={18} />
+          Add Product
         </button>
       </div>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         <Stat title="Total Products" value={products.length} />
-        <Stat title="Total Units" value={products.reduce((sum, product) => sum + product.quantity, 0)} />
-        <Stat title="Categories" value={new Set(products.map(product => product.category)).size} />
+        <Stat
+          title="Total Units"
+          value={products.reduce((sum, product) => sum + product.quantity, 0)}
+        />
+        <Stat
+          title="Categories"
+          value={new Set(products.map(product => product.category)).size}
+        />
       </div>
 
       <div className="mb-6 flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
-          <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search
+            size={18}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
           <input
             value={searchQuery}
             onChange={event => setSearchQuery(event.target.value)}
@@ -334,15 +465,28 @@ function Inventory() {
           <table className="w-full min-w-[950px] text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-800/60">
               <tr>
-                {['Product', 'Category', 'Quantity', 'Expiry Date', 'Unit Price', 'Total Cost', 'Actions'].map(item => (
-                  <th key={item} className="px-5 py-4 font-medium">{item}</th>
+                {[
+                  'Product',
+                  'Category',
+                  'Quantity',
+                  'Expiry Date',
+                  'Unit Price',
+                  'Total Cost',
+                  'Actions',
+                ].map(item => (
+                  <th key={item} className="px-5 py-4 font-medium">
+                    {item}
+                  </th>
                 ))}
               </tr>
             </thead>
 
             <tbody>
               {filteredProducts.map(product => (
-                <tr key={product.id} className="border-t border-slate-100 dark:border-slate-800">
+                <tr
+                  key={product.id}
+                  className="border-t border-slate-100 dark:border-slate-800"
+                >
                   <td className="px-5 py-4 font-semibold">
                     {product.name}
                     {product.brand && (
@@ -352,7 +496,9 @@ function Inventory() {
                     )}
                   </td>
 
-                  <td className="px-5 py-4 text-slate-500">{product.category}</td>
+                  <td className="px-5 py-4 text-slate-500">
+                    {product.category}
+                  </td>
 
                   <td className="px-5 py-4">
                     <div className="flex items-center gap-2">
@@ -378,9 +524,15 @@ function Inventory() {
                     </div>
                   </td>
 
-                  <td className="px-5 py-4 text-slate-500">{product.expiry}</td>
-                  <td className="px-5 py-4">₹{money(product.price)} / {product.unit}</td>
-                  <td className="px-5 py-4 font-medium">₹{money(product.quantity * product.price)}</td>
+                  <td className="px-5 py-4 text-slate-500">
+                    {product.expiry}
+                  </td>
+                  <td className="px-5 py-4">
+                    ₹{money(product.price)} / {product.unit}
+                  </td>
+                  <td className="px-5 py-4 font-medium">
+                    ₹{money(product.quantity * product.price)}
+                  </td>
 
                   <td className="px-5 py-4">
                     <div className="flex items-center gap-2">
@@ -406,7 +558,10 @@ function Inventory() {
 
               {filteredProducts.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-500">
+                  <td
+                    colSpan={7}
+                    className="px-5 py-12 text-center text-slate-500"
+                  >
                     No products found. Try another search or add a product.
                   </td>
                 </tr>
@@ -419,7 +574,6 @@ function Inventory() {
       {showForm && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/50 p-4">
           <div className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-slate-900">
-
             <div className="mb-6 flex items-center justify-between">
               <h3 className="text-xl font-bold">
                 {editingId !== null ? 'Edit Product' : 'Add New Product'}
@@ -439,7 +593,6 @@ function Inventory() {
             </div>
 
             <form onSubmit={saveProduct} noValidate className="space-y-4">
-
               {formError && (
                 <p className="rounded-lg bg-red-50 p-3 text-sm font-medium text-red-600 dark:bg-red-950/30 dark:text-red-400">
                   {formError}
@@ -452,22 +605,33 @@ function Inventory() {
                   onClick={() => {
                     setScanError('')
                     setLookupStatus('')
+                    setLookupError('')
                     setScannerOpen(true)
                   }}
                   className="flex w-full items-center justify-center gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-green-700 hover:bg-green-100 dark:border-green-900 dark:bg-green-950/30 dark:text-green-400"
                 >
-                  <Camera size={18} />Scan Barcode with Camera
+                  <Camera size={18} />
+                  Scan Barcode with Camera
                 </button>
               )}
 
               {scannerOpen && (
                 <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                  <video ref={videoRef} className="max-h-64 w-full rounded-lg bg-black object-cover" muted playsInline />
+                  <video
+                    ref={videoRef}
+                    className="max-h-64 w-full rounded-lg bg-black object-cover"
+                    muted
+                    playsInline
+                  />
+
                   <p className="text-xs text-slate-500">
-                    Hold the barcode inside the camera view. Allow camera permission if prompted.
+                    Hold the barcode inside the camera view. Allow camera
+                    permission if prompted.
                   </p>
 
-                  {scanError && <p className="text-sm text-red-600">{scanError}</p>}
+                  {scanError && (
+                    <p className="text-sm text-red-600">{scanError}</p>
+                  )}
 
                   <button
                     type="button"
@@ -496,10 +660,42 @@ function Inventory() {
                 </p>
               )}
 
+              {lookupError && (
+                <p className="rounded-lg bg-red-50 p-3 text-sm text-red-600 dark:bg-red-950/30 dark:text-red-400">
+                  {lookupError}
+                </p>
+              )}
+
+              {(lookupImage || packageQuantity) && (
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                  {lookupImage && (
+                    <img
+                      src={lookupImage}
+                      alt="Product from barcode database"
+                      className="h-20 w-20 rounded-lg border border-slate-100 object-contain dark:border-slate-700"
+                    />
+                  )}
+
+                  {packageQuantity && (
+                    <div>
+                      <p className="text-xs text-slate-500">Package size</p>
+                      <p className="mt-1 text-sm font-semibold">
+                        {packageQuantity}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Reference only. Enter your inventory quantity separately.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <FormField label="Product Name">
                 <input
                   value={form.name}
-                  onChange={event => setForm({ ...form, name: event.target.value })}
+                  onChange={event =>
+                    setForm({ ...form, name: event.target.value })
+                  }
                   placeholder="e.g. Fresh Milk"
                   className={fieldClass}
                 />
@@ -508,7 +704,9 @@ function Inventory() {
               <FormField label="Brand (optional)">
                 <input
                   value={form.brand}
-                  onChange={event => setForm({ ...form, brand: event.target.value })}
+                  onChange={event =>
+                    setForm({ ...form, brand: event.target.value })
+                  }
                   placeholder="e.g. Amul"
                   className={fieldClass}
                 />
@@ -517,7 +715,9 @@ function Inventory() {
               <FormField label="Barcode (optional)">
                 <input
                   value={form.barcode}
-                  onChange={event => setForm({ ...form, barcode: event.target.value })}
+                  onChange={event =>
+                    setForm({ ...form, barcode: event.target.value })
+                  }
                   placeholder="Scanned barcode number"
                   className={fieldClass}
                 />
@@ -527,9 +727,12 @@ function Inventory() {
                 <FormField label="Category">
                   <select
                     value={form.category}
-                    onChange={event => setForm({ ...form, category: event.target.value })}
+                    onChange={event =>
+                      setForm({ ...form, category: event.target.value })
+                    }
                     className={fieldClass}
                   >
+                    <option value="">Select category</option>
                     <option>Groceries</option>
                     <option>Dairy</option>
                     <option>Bakery</option>
@@ -544,7 +747,9 @@ function Inventory() {
                     min="0"
                     step="0.01"
                     value={form.quantity}
-                    onChange={event => setForm({ ...form, quantity: event.target.value })}
+                    onChange={event =>
+                      setForm({ ...form, quantity: event.target.value })
+                    }
                     className={fieldClass}
                   />
                 </FormField>
@@ -554,7 +759,9 @@ function Inventory() {
                 <FormField label="Unit">
                   <select
                     value={form.unit}
-                    onChange={event => setForm({ ...form, unit: event.target.value })}
+                    onChange={event =>
+                      setForm({ ...form, unit: event.target.value })
+                    }
                     className={fieldClass}
                   >
                     <option>Pieces</option>
@@ -573,7 +780,9 @@ function Inventory() {
                     min="0"
                     step="0.01"
                     value={form.price}
-                    onChange={event => setForm({ ...form, price: event.target.value })}
+                    onChange={event =>
+                      setForm({ ...form, price: event.target.value })
+                    }
                     className={fieldClass}
                   />
                 </FormField>
@@ -581,14 +790,17 @@ function Inventory() {
 
               <div className="rounded-xl bg-green-50 p-4 dark:bg-green-950/30">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-green-700 dark:text-green-400">Total price</span>
+                  <span className="text-green-700 dark:text-green-400">
+                    Total price
+                  </span>
                   <strong className="text-lg text-green-700 dark:text-green-400">
                     ₹{money(totalPrice)}
                   </strong>
                 </div>
 
                 <p className="mt-1 text-xs text-green-700/80 dark:text-green-400/80">
-                  {money(quantityNumber || 0)} × ₹{money(unitPriceNumber || 0)} per {form.unit}
+                  {money(quantityNumber || 0)} × ₹
+                  {money(unitPriceNumber || 0)} per {form.unit}
                 </p>
               </div>
 
@@ -596,7 +808,9 @@ function Inventory() {
                 <input
                   type="date"
                   value={form.expiry}
-                  onChange={event => setForm({ ...form, expiry: event.target.value })}
+                  onChange={event =>
+                    setForm({ ...form, expiry: event.target.value })
+                  }
                   className={fieldClass}
                 />
               </FormField>
@@ -621,28 +835,35 @@ function Inventory() {
                   {editingId !== null ? 'Save Changes' : 'Add Product'}
                 </button>
               </div>
-
             </form>
           </div>
         </div>
       )}
-
     </div>
   )
 }
 
-const fieldClass = 'w-full rounded-xl border border-slate-200 bg-white p-3 text-sm outline-none focus:border-green-500 dark:border-slate-700 dark:bg-slate-800'
+const fieldClass =
+  'w-full rounded-xl border border-slate-200 bg-white p-3 text-sm outline-none focus:border-green-500 dark:border-slate-700 dark:bg-slate-800'
 
 function Stat({ title, value }: { title: string; value: number }) {
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
       <p className="text-sm text-slate-500">{title}</p>
-      <p className="mt-2 text-2xl font-bold">{value.toLocaleString('en-IN')}</p>
+      <p className="mt-2 text-2xl font-bold">
+        {value.toLocaleString('en-IN')}
+      </p>
     </div>
   )
 }
 
-function FormField({ label, children }: { label: string; children: ReactNode }) {
+function FormField({
+  label,
+  children,
+}: {
+  label: string
+  children: ReactNode
+}) {
   return (
     <div>
       <label className="mb-1 block text-sm font-medium">{label}</label>
@@ -652,3 +873,4 @@ function FormField({ label, children }: { label: string; children: ReactNode }) 
 }
 
 export default Inventory
+

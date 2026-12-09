@@ -3,12 +3,13 @@ import { useMemo, useState } from 'react'
 import {
   LayoutDashboard, Package, CalendarClock, ShoppingCart, Bell, Users, Settings,
   Search, Sun, Moon, Plus, TrendingUp, AlertTriangle, PackageCheck, Menu, X,
-  Wallet,
+  Wallet, CheckCircle2, Trash2,
 } from 'lucide-react'
 
 import Inventory from './pages/Inventory'
 import ShoppingList from './pages/ShoppingList'
 import Spending from './pages/Spending'
+import Notifications from './pages/Notifications'
 
 import { useInventory } from './context/InventoryContext'
 import type { Product } from './context/InventoryContext'
@@ -29,8 +30,36 @@ function daysUntil(dateString: string) {
   return Math.ceil((expiry.getTime() - today.getTime()) / 86400000)
 }
 
+type ExpiryStatus = 'expired' | 'soon' | 'safe'
+
+function getExpiryStatus(product: Product): ExpiryStatus {
+  const days = daysUntil(product.expiry)
+
+  if (days < 0) return 'expired'
+  if (days <= 7) return 'soon'
+  return 'safe'
+}
+
+function getRemainingDaysLabel(days: number) {
+  if (days < 0) {
+    const overdue = Math.abs(days)
+    return `Expired ${overdue} ${overdue === 1 ? 'day' : 'days'} ago`
+  }
+
+  if (days === 0) return 'Expires today'
+  if (days === 1) return '1 day left'
+
+  return `${days} days left`
+}
+
 function App() {
-  const { products, requestAddProduct, searchQuery, setSearchQuery } = useInventory()
+  const {
+    products,
+    requestAddProduct,
+    searchQuery,
+    setSearchQuery,
+    updateQuantity,
+  } = useInventory()
 
   const [dark, setDark] = useState(false)
   const [activePage, setActivePage] = useState('Dashboard')
@@ -213,9 +242,9 @@ function App() {
               </div>
             )}
 
-            {/* PAGE ROUTING */}
-
-            {activePage === 'Spending' ? (
+            {activePage === 'Notifications' ? (
+              <Notifications />
+            ) : activePage === 'Spending' ? (
               <Spending />
             ) : activePage === 'Inventory' ? (
               <Inventory />
@@ -376,7 +405,10 @@ function App() {
               </div>
 
             ) : activePage === 'Expiry Tracker' ? (
-              <ExpiryPage products={products} />
+              <ExpiryPage
+                products={products}
+                onUpdateQuantity={updateQuantity}
+              />
             ) : (
               <PlaceholderPage page={activePage} />
             )}
@@ -449,10 +481,10 @@ function OverviewRow({
 function ExpiryTable({ products }: { products: Product[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[500px] text-left text-sm">
+      <table className="w-full min-w-[650px] text-left text-sm">
         <thead>
           <tr className="border-b border-slate-100 text-xs text-slate-400 dark:border-slate-800">
-            {['Product', 'Category', 'Expiry date', 'Status'].map(name => (
+            {['Product', 'Category', 'Quantity', 'Expiry date', 'Status'].map(name => (
               <th key={name} className="pb-3 font-medium">{name}</th>
             ))}
           </tr>
@@ -461,18 +493,11 @@ function ExpiryTable({ products }: { products: Product[] }) {
         <tbody>
           {products.map(product => {
             const days = daysUntil(product.expiry)
+            const status = getExpiryStatus(product)
 
-            const label = days < 0
-              ? 'Expired'
-              : days === 0
-                ? 'Expires today'
-                : days === 1
-                  ? 'Tomorrow'
-                  : `In ${days} days`
-
-            const style = days <= 1
+            const style = status === 'expired'
               ? 'bg-red-100 text-red-700'
-              : days <= 3
+              : status === 'soon'
                 ? 'bg-amber-100 text-amber-700'
                 : 'bg-green-100 text-green-700'
 
@@ -483,10 +508,13 @@ function ExpiryTable({ products }: { products: Product[] }) {
               >
                 <td className="py-4 font-semibold">{product.name}</td>
                 <td className="py-4 text-slate-500">{product.category}</td>
+                <td className="py-4 text-slate-500">
+                  {product.quantity} {product.unit}
+                </td>
                 <td className="py-4 text-slate-500">{product.expiry}</td>
                 <td className="py-4">
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${style}`}>
-                    {label}
+                    {getRemainingDaysLabel(days)}
                   </span>
                 </td>
               </tr>
@@ -495,7 +523,7 @@ function ExpiryTable({ products }: { products: Product[] }) {
 
           {products.length === 0 && (
             <tr>
-              <td colSpan={4} className="py-10 text-center text-slate-500">
+              <td colSpan={5} className="py-10 text-center text-slate-500">
                 No products expiring within the next 7 days.
               </td>
             </tr>
@@ -506,22 +534,346 @@ function ExpiryTable({ products }: { products: Product[] }) {
   )
 }
 
-function ExpiryPage({ products }: { products: Product[] }) {
-  const sorted = [...products].sort(
-    (a, b) => a.expiry.localeCompare(b.expiry)
+type ExpiryFilter = 'all' | 'expired' | 'soon' | 'safe'
+
+function ExpiryPage({
+  products,
+  onUpdateQuantity,
+}: {
+  products: Product[]
+  onUpdateQuantity: (id: number, amount: number) => Promise<boolean>
+}) {
+  const [filter, setFilter] = useState<ExpiryFilter>('all')
+  const [actionProductId, setActionProductId] = useState<number | null>(null)
+  const [actionType, setActionType] = useState<'consumed' | 'discarded' | null>(null)
+  const [actionQuantity, setActionQuantity] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const expiredProducts = products.filter(
+    product => getExpiryStatus(product) === 'expired'
   )
+
+  const soonProducts = products.filter(
+    product => getExpiryStatus(product) === 'soon'
+  )
+
+  const safeProducts = products.filter(
+    product => getExpiryStatus(product) === 'safe'
+  )
+
+  const atRiskValue = products
+    .filter(product =>
+      product.quantity > 0 && getExpiryStatus(product) !== 'safe'
+    )
+    .reduce(
+      (sum, product) => sum + product.quantity * product.price,
+      0
+    )
+
+  const sortedProducts = useMemo(() => {
+    return [...products]
+      .filter(product => {
+        if (filter === 'all') return true
+        return getExpiryStatus(product) === filter
+      })
+      .sort((a, b) => a.expiry.localeCompare(b.expiry))
+  }, [products, filter])
+
+  const openAction = (
+    product: Product,
+    type: 'consumed' | 'discarded'
+  ) => {
+    setActionProductId(product.id)
+    setActionType(type)
+    setActionQuantity('')
+    setActionError('')
+  }
+
+  const closeAction = () => {
+    setActionProductId(null)
+    setActionType(null)
+    setActionQuantity('')
+    setActionError('')
+  }
+
+  const handleActionSubmit = async (
+    event: React.FormEvent<HTMLFormElement>,
+    product: Product
+  ) => {
+    event.preventDefault()
+
+    const amount = Number(actionQuantity)
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setActionError('Enter a quantity greater than zero.')
+      return
+    }
+
+    if (amount > product.quantity) {
+      setActionError(`You only have ${product.quantity} ${product.unit} available.`)
+      return
+    }
+
+    setSaving(true)
+    setActionError('')
+
+    try {
+      const success = await onUpdateQuantity(product.id, -amount)
+
+if (success) {
+  closeAction()
+}
+    } catch {
+      setActionError('Could not update stock. Please try again.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const filters: { value: ExpiryFilter; label: string; count: number }[] = [
+    { value: 'all', label: 'All products', count: products.length },
+    { value: 'expired', label: 'Expired', count: expiredProducts.length },
+    { value: 'soon', label: 'Expiring soon', count: soonProducts.length },
+    { value: 'safe', label: 'Safe', count: safeProducts.length },
+  ]
 
   return (
     <div className="mx-auto max-w-7xl p-5 md:p-8">
+
       <div className="mb-6">
         <h2 className="text-2xl font-bold">Expiry Tracker</h2>
         <p className="mt-1 text-sm text-slate-500">
-          All your products sorted by expiry date.
+          Monitor expiry dates, remaining stock, and products that need attention.
         </p>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <ExpiryTable products={sorted} />
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-500">Expired products</p>
+          <p className="mt-2 text-3xl font-bold text-red-600">
+            {expiredProducts.length}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Past expiry date</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-500">Expiring soon</p>
+          <p className="mt-2 text-3xl font-bold text-amber-600">
+            {soonProducts.length}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Within the next 7 days</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-500">Safe products</p>
+          <p className="mt-2 text-3xl font-bold text-green-600">
+            {safeProducts.length}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">More than 7 days remaining</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-500">At-risk stock value</p>
+          <p className="mt-2 text-3xl font-bold text-slate-900 dark:text-white">
+            ₹{Math.round(atRiskValue).toLocaleString('en-IN')}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Expired + expiring soon stock</p>
+        </div>
+
+      </div>
+
+      <div className="mb-5 flex flex-wrap gap-2">
+        {filters.map(item => (
+          <button
+            key={item.value}
+            onClick={() => setFilter(item.value)}
+            className={`rounded-xl px-4 py-2.5 text-sm font-medium transition ${
+              filter === item.value
+                ? 'bg-green-600 text-white'
+                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            {item.label}
+            <span className="ml-2 opacity-75">({item.count})</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold">Products by expiry date</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Sorted by nearest expiry first
+            </p>
+          </div>
+
+          <span className="text-sm text-slate-500">
+            {sortedProducts.length} products
+          </span>
+        </div>
+
+        <div className="space-y-4">
+
+          {sortedProducts.map(product => {
+            const days = daysUntil(product.expiry)
+            const status = getExpiryStatus(product)
+
+            const statusStyle = status === 'expired'
+              ? 'bg-red-100 text-red-700'
+              : status === 'soon'
+                ? 'bg-amber-100 text-amber-700'
+                : 'bg-green-100 text-green-700'
+
+            const isActionOpen = actionProductId === product.id
+
+            return (
+              <div
+                key={product.id}
+                className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"
+              >
+
+                <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="font-semibold">{product.name}</h4>
+                      <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyle}`}>
+                        {status === 'expired'
+                          ? 'Expired'
+                          : status === 'soon'
+                            ? 'Expiring soon'
+                            : 'Safe'}
+                      </span>
+                    </div>
+
+                    <p className="mt-1 text-sm text-slate-500">
+                      {product.category} · Expires: {product.expiry}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+                      <span>
+                        <span className="text-slate-500">Stock: </span>
+                        <strong>{product.quantity} {product.unit}</strong>
+                      </span>
+
+                      <span>
+                        <span className="text-slate-500">Expiry: </span>
+                        <strong>{getRemainingDaysLabel(days)}</strong>
+                      </span>
+
+                      <span>
+                        <span className="text-slate-500">Stock value: </span>
+                        <strong>
+                          ₹{(product.quantity * product.price).toLocaleString('en-IN')}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {product.quantity > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        onClick={() => openAction(product, 'consumed')}
+                        className="flex items-center gap-2 rounded-lg border border-green-200 px-3 py-2 text-sm font-medium text-green-700 hover:bg-green-50 dark:border-green-900 dark:text-green-400 dark:hover:bg-green-950/40"
+                      >
+                        <CheckCircle2 size={16} />
+                        Consumed
+                      </button>
+
+                      <button
+                        onClick={() => openAction(product, 'discarded')}
+                        className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 size={16} />
+                        Discarded
+                      </button>
+                    </div>
+                  )}
+
+                </div>
+
+                {isActionOpen && actionType && (
+                  <form
+                    onSubmit={event => handleActionSubmit(event, product)}
+                    className="mt-4 rounded-xl bg-slate-50 p-4 dark:bg-slate-800/70"
+                  >
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <h5 className="font-semibold">
+                        {actionType === 'consumed'
+                          ? 'Record consumed quantity'
+                          : 'Record discarded quantity'}
+                      </h5>
+
+                      <button
+                        type="button"
+                        onClick={closeAction}
+                        className="rounded-lg p-1 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+                        aria-label="Close quantity form"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+
+                    <p className="mb-3 text-sm text-slate-500">
+                      Available: {product.quantity} {product.unit}
+                    </p>
+
+                    <label className="mb-2 block text-sm font-medium">
+                      Quantity to {actionType === 'consumed' ? 'consume' : 'discard'}
+                    </label>
+
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="number"
+                        min="0"
+                        max={product.quantity}
+                        step="any"
+                        value={actionQuantity}
+                        onChange={event => {
+                          setActionQuantity(event.target.value)
+                          setActionError('')
+                        }}
+                        placeholder={`Enter quantity in ${product.unit}`}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-green-500 dark:border-slate-700 dark:bg-slate-900"
+                        required
+                      />
+
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {saving ? 'Saving...' : 'Update stock'}
+                      </button>
+                    </div>
+
+                    {actionError && (
+                      <p className="mt-2 text-sm text-red-600">
+                        {actionError}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+              </div>
+            )
+          })}
+
+          {sortedProducts.length === 0 && (
+            <div className="py-12 text-center">
+              <PackageCheck size={36} className="mx-auto mb-3 text-green-600" />
+              <p className="font-semibold">No products found</p>
+              <p className="mt-1 text-sm text-slate-500">
+                There are no products in this expiry category.
+              </p>
+            </div>
+          )}
+
+        </div>
       </div>
     </div>
   )

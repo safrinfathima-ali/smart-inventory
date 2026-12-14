@@ -1,7 +1,7 @@
-
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { BrowserMultiFormatReader } from '@zxing/browser'
+import { DecodeHintType } from '@zxing/library'
 import { Plus, Search, Pencil, Trash2, Package, X, Camera, LoaderCircle } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import type { Product } from '../context/InventoryContext'
@@ -25,85 +25,242 @@ type LookupProduct = {
   imageUrl: string
 }
 
+function normalizeBarcode(raw: string): string {
+  return raw.trim().replace(/\s+/g, '')
+}
+
+function getBarcodeCandidates(raw: string): string[] {
+  const clean = normalizeBarcode(raw)
+  const candidates = new Set<string>()
+  if (!clean) return []
+
+  candidates.add(clean)
+
+  if (/^\d+$/.test(clean)) {
+    if (clean.length === 12) {
+      candidates.add(`0${clean}`)
+    } else if (clean.length === 13 && clean.startsWith('0')) {
+      candidates.add(clean.slice(1))
+    }
+  }
+
+  return Array.from(candidates)
+}
+
 function getCategory(categoryText: string): string {
   const text = categoryText.toLowerCase()
 
-  if (/dairy|milk|cheese|yogurt|butter/.test(text)) return 'Dairy'
-  if (/bread|bakery|pastry/.test(text)) return 'Bakery'
-  if (/beverage|drink|juice|water|soda/.test(text)) return 'Beverages'
-  if (/vegetable|tomato|potato|onion/.test(text)) return 'Vegetables'
-  if (/grocery|groceries/.test(text)) return 'Groceries'
+  if (
+    /dairy|milk|cheese|yogurt|yoghurt|curd|paneer|butter|ghee|cream/.test(
+      text
+    )
+  ) {
+    return 'Dairy'
+  }
+  if (/bread|bakery|pastry|bun|cake|rusk|biscuit/.test(text)) {
+    return 'Bakery'
+  }
+  if (
+    /beverage|drink|juice|water|soda|tea|coffee|cola|energy-drink/.test(
+      text
+    )
+  ) {
+    return 'Beverages'
+  }
+  if (
+    /vegetable|tomato|potato|onion|carrot|spinach|cabbage|pepper/.test(
+      text
+    )
+  ) {
+    return 'Vegetables'
+  }
+  if (/grocery|groceries|food|snack|cereal|rice|flour|oil|spice|noodle/.test(text)) {
+    return 'Groceries'
+  }
 
   return ''
+}
+
+function parseOpenFoodFactsProduct(
+  product: Record<string, unknown>
+): LookupProduct {
+  const name = String(
+    product.product_name ||
+      product.product_name_en ||
+      product.generic_name ||
+      product.generic_name_en ||
+      ''
+  ).trim()
+
+  const brand = String(product.brands || '').trim()
+
+  const tagsArray = Array.isArray(product.categories_tags)
+    ? product.categories_tags.map(tag => String(tag))
+    : []
+
+  const categoryText = [
+    String(product.categories || ''),
+    ...tagsArray,
+  ].join(' ')
+
+  const packageQuantity = String(
+    product.quantity || product.product_quantity || ''
+  ).trim()
+
+  const imageUrl = String(
+    product.image_front_url ||
+      product.image_front_small_url ||
+      product.image_url ||
+      ''
+  ).trim()
+
+  return {
+    name,
+    brand,
+    category: getCategory(categoryText),
+    packageQuantity,
+    imageUrl,
+  }
+}
+
+async function fetchFromEndpoint(
+  url: string,
+  signal: AbortSignal
+): Promise<{
+  notFound: boolean
+  rateLimited: boolean
+  errorMessage?: string
+  product?: LookupProduct
+}> {
+  const response = await fetch(url, {
+    signal,
+    headers: {
+      Accept: 'application/json',
+    },
+  })
+
+  if (response.status === 429) {
+    return {
+      notFound: false,
+      rateLimited: true,
+    }
+  }
+
+  if (response.status === 404) {
+    return {
+      notFound: true,
+      rateLimited: false,
+    }
+  }
+
+  if (!response.ok) {
+    return {
+      notFound: false,
+      rateLimited: false,
+      errorMessage: `Open Food Facts API error: HTTP ${response.status} - ${response.statusText}`,
+    }
+  }
+
+  const data = (await response.json()) as {
+    status?: string | number
+    product?: Record<string, unknown>
+  }
+
+  const isSuccessV3 =
+    Boolean(data.product) && String(data.status || '').startsWith('success')
+  const isSuccessV2 =
+    Boolean(data.product) && (data.status === 1 || String(data.status) === '1')
+
+  if ((!isSuccessV3 && !isSuccessV2) || !data.product) {
+    return {
+      notFound: true,
+      rateLimited: false,
+    }
+  }
+
+  return {
+    notFound: false,
+    rateLimited: false,
+    product: parseOpenFoodFactsProduct(data.product),
+  }
 }
 
 async function lookupBarcode(barcode: string): Promise<LookupProduct | null> {
   const controller = new AbortController()
   const timeoutId = window.setTimeout(() => controller.abort(), 12000)
 
+  const fields = [
+    'code',
+    'product_name',
+    'product_name_en',
+    'generic_name',
+    'generic_name_en',
+    'brands',
+    'categories',
+    'categories_tags',
+    'quantity',
+    'product_quantity',
+    'image_front_url',
+    'image_front_small_url',
+    'image_url',
+  ].join(',')
+
+  const candidates = getBarcodeCandidates(barcode)
+  let hitRateLimit = false
+  let lastErrorMessage = ''
+
   try {
-    const fields = [
-      'code',
-      'product_name',
-      'product_name_en',
-      'brands',
-      'categories',
-      'categories_tags',
-      'quantity',
-      'image_front_url',
-    ].join(',')
+    for (const candidate of candidates) {
+      const encoded = encodeURIComponent(candidate)
 
-    const response = await fetch(
-      `https://world.openfoodfacts.org/api/v3/product/${encodeURIComponent(barcode)}?fields=${fields}`,
-      {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-        },
+      const v3Result = await fetchFromEndpoint(
+        `https://world.openfoodfacts.org/api/v3/product/${encoded}?fields=${fields}`,
+        controller.signal
+      )
+
+      if (v3Result.rateLimited) {
+        hitRateLimit = true
+        continue
       }
-    )
 
-    if (response.status === 429) {
-      throw new Error('Too many barcode lookups. Please wait a minute and try again.')
+      if (v3Result.errorMessage) {
+        lastErrorMessage = v3Result.errorMessage
+      }
+
+      if (v3Result.product) {
+        return v3Result.product
+      }
+
+      const v2Result = await fetchFromEndpoint(
+        `https://world.openfoodfacts.org/api/v2/product/${encoded}?fields=${fields}`,
+        controller.signal
+      )
+
+      if (v2Result.rateLimited) {
+        hitRateLimit = true
+        continue
+      }
+
+      if (v2Result.errorMessage) {
+        lastErrorMessage = v2Result.errorMessage
+      }
+
+      if (v2Result.product) {
+        return v2Result.product
+      }
     }
 
-    if (!response.ok) {
-  throw new Error(
-    `Open Food Facts API error: HTTP ${response.status} - ${response.statusText}`
-  )
-}
-
-    const data = await response.json()
-
-    if (
-      !data.product ||
-      !String(data.status || '').startsWith('success')
-    ) {
-      return null
+    if (hitRateLimit) {
+      throw new Error(
+        'Too many barcode lookups. Please wait a minute and try again.'
+      )
     }
 
-    const product = data.product
-
-    const categoryText = [
-      product.categories || '',
-      ...(Array.isArray(product.categories_tags)
-        ? product.categories_tags
-        : []),
-    ].join(' ')
-
-    return {
-      name: String(
-        product.product_name || product.product_name_en || ''
-      ).trim(),
-
-      brand: String(product.brands || '').trim(),
-
-      category: getCategory(categoryText),
-
-      packageQuantity: String(product.quantity || '').trim(),
-
-      imageUrl: String(product.image_front_url || '').trim(),
+    if (lastErrorMessage) {
+      throw new Error(lastErrorMessage)
     }
+
+    return null
   } finally {
     window.clearTimeout(timeoutId)
   }
@@ -156,90 +313,105 @@ function Inventory() {
     let active = true
     setScanError('')
 
-    const reader = new BrowserMultiFormatReader()
+    const hints = new Map()
+    hints.set(DecodeHintType.TRY_HARDER, true)
 
-    reader.decodeFromVideoDevice(
-      undefined,
-      videoRef.current,
-      (result, _error, controls) => {
-        scannerControls.current = controls
+    const reader = new BrowserMultiFormatReader(hints)
 
-        if (!active || !result) return
+    const constraints: MediaStreamConstraints = {
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    }
 
-        const barcode = result.getText()
+    reader
+      .decodeFromConstraints(
+        constraints,
+        videoRef.current,
+        (result, _error, controls) => {
+          scannerControls.current = controls
 
-        active = false
-        controls.stop()
-        scannerControls.current = null
-        setScannerOpen(false)
+          if (!active || !result) return
 
-        setForm(current => ({
-          ...current,
-          barcode,
-          category: '',
-        }))
+          const barcode = normalizeBarcode(result.getText())
+          if (!barcode) return
 
-        setLookupStatus(`Barcode ${barcode} scanned. Looking up product...`)
-        setLookupError('')
-        setLookupImage('')
-        setPackageQuantity('')
-        setLookingUp(true)
+          active = false
+          controls.stop()
+          scannerControls.current = null
+          setScannerOpen(false)
 
-        void lookupBarcode(barcode)
-          .then(found => {
-            if (!found) {
-              setLookupStatus(
-                'No product record was found for this barcode. Please enter the product details manually.'
+          setForm(current => ({
+            ...current,
+            barcode,
+            category: '',
+          }))
+
+          setLookupStatus(`Barcode ${barcode} scanned. Looking up product...`)
+          setLookupError('')
+          setLookupImage('')
+          setPackageQuantity('')
+          setLookingUp(true)
+
+          void lookupBarcode(barcode)
+            .then(found => {
+              if (!found) {
+                setLookupStatus(
+                  'No product record was found for this barcode. Please enter the product details manually.'
+                )
+                return
+              }
+
+              setForm(current => ({
+                ...current,
+                name: found.name || current.name,
+                brand: found.brand || current.brand,
+                category: found.category || current.category,
+              }))
+
+              setLookupImage(
+                found.imageUrl.startsWith('https://') ||
+                  found.imageUrl.startsWith('http://')
+                  ? found.imageUrl
+                  : ''
               )
-              return
-            }
 
-            setForm(current => ({
-              ...current,
-              name: found.name || current.name,
-              brand: found.brand || current.brand,
-              category: found.category || '',
-            }))
+              setPackageQuantity(found.packageQuantity)
 
-            setLookupImage(
-              found.imageUrl.startsWith('https://') ||
-              found.imageUrl.startsWith('http://')
-                ? found.imageUrl
-                : ''
-            )
-
-            setPackageQuantity(found.packageQuantity)
-
-            if (found.name || found.brand || found.category) {
-              setLookupStatus(
-                'Product information found! Please check the details and enter your inventory quantity, expiry date and price.'
+              if (found.name || found.brand || found.category) {
+                setLookupStatus(
+                  'Available product information filled in. Please review and enter your quantity, expiry date and price.'
+                )
+              } else {
+                setLookupStatus(
+                  'A barcode record was found, but product details are incomplete. Please fill in the missing fields.'
+                )
+              }
+            })
+            .catch(error => {
+              setLookupError(
+                error instanceof Error && error.name === 'AbortError'
+                  ? 'The product lookup took too long. Please try again or enter the details manually.'
+                  : error instanceof Error
+                    ? error.message
+                    : 'Could not contact the product database. Please enter the details manually.'
               )
-            } else {
-              setLookupStatus(
-                'A barcode record was found, but product details are incomplete. Please fill in the missing fields.'
-              )
-            }
-          })
-          .catch(error => {
-            setLookupError(
-              error instanceof Error && error.name === 'AbortError'
-                ? 'The product lookup took too long. Please try again or enter the details manually.'
-                : error instanceof Error
-                  ? error.message
-                  : 'Could not contact the product database. Please enter the details manually.'
-            )
-          })
-          .finally(() => {
-            setLookingUp(false)
-          })
-      }
-    ).catch(() => {
-      if (active) {
-        setScanError(
-          'Could not start the camera. Allow camera permission and use localhost or HTTPS.'
-        )
-      }
-    })
+            })
+            .finally(() => {
+              setLookingUp(false)
+            })
+        }
+      )
+      .catch(() => {
+        if (active) {
+          setScanError(
+            'Could not start the camera. Allow camera permission and use localhost or HTTPS.'
+          )
+        }
+      })
 
     return () => {
       active = false
@@ -873,4 +1045,3 @@ function FormField({
 }
 
 export default Inventory
-

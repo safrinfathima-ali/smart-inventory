@@ -38,16 +38,33 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const loadProducts = async () => {
+      const token = localStorage.getItem('access_token')
+      if (!token) {
+        setProducts([])
+        return
+      }
       try {
         const response = await api.get<Product[]>('/products')
         setProducts(response.data)
       } catch (error) {
         console.error('Failed to load products:', error)
-        alert('Could not load products. Please check the backend.')
+        // Don't alert on 401 – auth layer handles it
+        if ((error as { response?: { status?: number } })?.response?.status !== 401) {
+          console.warn('Could not load products')
+        }
       }
     }
 
     loadProducts()
+
+    const onReload = () => loadProducts()
+    const onLogout = () => setProducts([])
+    window.addEventListener('inventory-reload', onReload)
+    window.addEventListener('auth-logout', onLogout)
+    return () => {
+      window.removeEventListener('inventory-reload', onReload)
+      window.removeEventListener('auth-logout', onLogout)
+    }
   }, [])
 
   const addProduct = async (product: ProductInput) => {

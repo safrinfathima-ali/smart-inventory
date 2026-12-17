@@ -1,7 +1,7 @@
-
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
-  LayoutDashboard, Package, CalendarClock, ShoppingCart, Bell, Users, Settings,
+  LayoutDashboard, Package, CalendarClock, ShoppingCart, Bell, Settings,
   Search, Sun, Moon, Plus, TrendingUp, AlertTriangle, PackageCheck, Menu, X,
   Wallet, CheckCircle2, Trash2,
 } from 'lucide-react'
@@ -10,9 +10,13 @@ import Inventory from './pages/Inventory'
 import ShoppingList from './pages/ShoppingList'
 import Spending from './pages/Spending'
 import Notifications from './pages/Notifications'
+import SettingsPage from './pages/Settings'
+import Auth from './pages/Auth'
 
 import { useInventory } from './context/InventoryContext'
 import type { Product } from './context/InventoryContext'
+import { useAuth } from './context/AuthContext'
+import api from './services/api'
 
 const navigation = [
   { name: 'Dashboard', icon: LayoutDashboard },
@@ -22,6 +26,22 @@ const navigation = [
   { name: 'Spending', icon: Wallet },
   { name: 'Notifications', icon: Bell },
 ]
+
+// Each page has its own web address, so Refresh and the Back button stay on the same page.
+const pagePaths: Record<string, string> = {
+  Dashboard: '/',
+  Inventory: '/inventory',
+  'Expiry Tracker': '/expiry',
+  'Shopping List': '/shopping-list',
+  Spending: '/spending',
+  Notifications: '/notifications',
+  Settings: '/settings',
+}
+
+function pageForPath(pathname: string) {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  return Object.keys(pagePaths).find(name => pagePaths[name] === clean)
+}
 
 function daysUntil(dateString: string) {
   const today = new Date()
@@ -61,10 +81,74 @@ function App() {
     updateQuantity,
   } = useInventory()
 
+  const { user, loading: authLoading } = useAuth()
+
   const [dark, setDark] = useState(false)
-  const [activePage, setActivePage] = useState('Dashboard')
+  const location = useLocation()
+  const navigate = useNavigate()
+  const currentPage = pageForPath(location.pathname)
+  const activePage = currentPage ?? 'Dashboard'
+  const setActivePage = (page: string) => navigate(pagePaths[page] ?? '/')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [unreadCount, setUnreadCount] = useState(0)
+
+  // Unknown web address -> go to the Dashboard
+  useEffect(() => {
+    if (!currentPage) navigate('/', { replace: true })
+  }, [currentPage, navigate])
+
+  // New page: start at the top and show the page name in the browser/app title
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    document.title =
+      activePage === 'Dashboard' ? 'Smart Inventory' : `${activePage} · Smart Inventory`
+  }, [activePage])
+
+  // Colour of the phone's status bar follows light/dark mode
+  useEffect(() => {
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', dark ? '#0f172a' : '#ffffff')
+  }, [dark])
+
+  // Apply theme from user settings or local toggle
+  useEffect(() => {
+    if (!user) return
+    if (user.theme === 'dark') setDark(true)
+    else if (user.theme === 'light') setDark(false)
+    else {
+      setDark(window.matchMedia('(prefers-color-scheme: dark)').matches)
+    }
+  }, [user?.theme])
+
+  useEffect(() => {
+    if (!user) return
+
+    const loadUnreadCount = async () => {
+      try {
+        const response = await api.get('/notifications/unread-count')
+        setUnreadCount(response.data.unread_count)
+      } catch (error) {
+        console.error('Failed to load unread notifications:', error)
+      }
+    }
+
+    const handleNotificationUpdate = () => {
+      loadUnreadCount()
+    }
+
+    loadUnreadCount()
+
+    window.addEventListener('notifications-updated', handleNotificationUpdate)
+
+    return () => {
+      window.removeEventListener(
+        'notifications-updated',
+        handleNotificationUpdate
+      )
+    }
+  }, [user])
 
   const expiringProducts = useMemo(() => products
     .filter(product => daysUntil(product.expiry) <= 7)
@@ -91,12 +175,24 @@ function App() {
     requestAddProduct()
   }
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <p className="text-sm text-slate-500">Loading…</p>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <Auth />
+  }
+
   return (
     <div className={dark ? 'dark' : ''}>
-      <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-white">
-        <div className="flex min-h-screen">
+      <div className="min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-white">
+        <div className="flex min-h-dvh">
 
-          <aside className={`${mobileMenu ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-50 w-64 flex-col border-r border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 md:flex md:static`}>
+          <aside className={`${mobileMenu ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-50 w-64 max-w-[85vw] flex-col overflow-y-auto border-r border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 lg:flex lg:static`}>
 
             <div className="mb-10 flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -111,7 +207,7 @@ function App() {
 
               <button
                 onClick={() => setMobileMenu(false)}
-                className="md:hidden"
+                className="p-1 lg:hidden"
                 aria-label="Close menu"
               >
                 <X size={20} />
@@ -143,17 +239,17 @@ function App() {
             </nav>
 
             <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-              <button
-                onClick={() => alert('Household sharing will be added after account and database setup.')}
-                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Users size={19} />
-                Household
-              </button>
 
               <button
-                onClick={() => alert('Settings will be added in a later step.')}
-                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                onClick={() => {
+                  setActivePage('Settings')
+                  setMobileMenu(false)
+                }}
+                className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm ${
+                  activePage === 'Settings'
+                    ? 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-400'
+                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
               >
                 <Settings size={19} />
                 Settings
@@ -163,33 +259,33 @@ function App() {
 
           {mobileMenu && (
             <div
-              className="fixed inset-0 z-40 bg-black/40 md:hidden"
+              className="fixed inset-0 z-40 bg-black/40 lg:hidden"
               onClick={() => setMobileMenu(false)}
             />
           )}
 
           <main className="min-w-0 flex-1">
 
-            <header className="sticky top-0 z-30 flex min-h-20 items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-5 py-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 md:px-8">
+            <header className="sticky top-0 z-30 flex min-h-20 items-center justify-between gap-2 border-b border-slate-200 bg-white/90 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur sm:gap-3 sm:px-5 dark:border-slate-800 dark:bg-slate-900/90 md:px-8">
 
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                 <button
                   onClick={() => setMobileMenu(true)}
-                  className="md:hidden"
+                  className="-ml-1 shrink-0 p-2 lg:hidden"
                   aria-label="Open menu"
                 >
                   <Menu size={22} />
                 </button>
 
-                <div>
-                  <h2 className="text-lg font-bold">{activePage}</h2>
-                  <p className="text-xs text-slate-500">
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg font-bold">{activePage}</h2>
+                  <p className="hidden text-xs text-slate-500 sm:block">
                     Welcome to your household workspace
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
 
                 <button
                   onClick={() => {
@@ -208,7 +304,7 @@ function App() {
                   aria-label="Notifications"
                 >
                   <Bell size={19} />
-                  {expiringProducts.length > 0 && (
+                  {unreadCount > 0 && (
                     <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-red-500" />
                   )}
                 </button>
@@ -221,9 +317,18 @@ function App() {
                   {dark ? <Sun size={19} /> : <Moon size={19} />}
                 </button>
 
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100 font-bold text-green-700">
-                  S
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePage('Settings')}
+                  className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-green-100 font-bold text-green-700"
+                  title={user.name || user.email}
+                >
+                  {user.profile_picture ? (
+                    <img src={user.profile_picture} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    (user.name || user.email || 'U')[0].toUpperCase()
+                  )}
+                </button>
               </div>
             </header>
 
@@ -242,7 +347,9 @@ function App() {
               </div>
             )}
 
-            {activePage === 'Notifications' ? (
+            {activePage === 'Settings' ? (
+              <SettingsPage />
+            ) : activePage === 'Notifications' ? (
               <Notifications />
             ) : activePage === 'Spending' ? (
               <Spending />
@@ -481,7 +588,7 @@ function OverviewRow({
 function ExpiryTable({ products }: { products: Product[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[650px] text-left text-sm">
+      <table className="rtable w-full min-w-[650px] text-left text-sm">
         <thead>
           <tr className="border-b border-slate-100 text-xs text-slate-400 dark:border-slate-800">
             {['Product', 'Category', 'Quantity', 'Expiry date', 'Status'].map(name => (
@@ -507,12 +614,12 @@ function ExpiryTable({ products }: { products: Product[] }) {
                 className="border-b border-slate-100 last:border-0 dark:border-slate-800"
               >
                 <td className="py-4 font-semibold">{product.name}</td>
-                <td className="py-4 text-slate-500">{product.category}</td>
-                <td className="py-4 text-slate-500">
+                <td data-label="Category" className="py-4 text-slate-500">{product.category}</td>
+                <td data-label="Quantity" className="py-4 text-slate-500">
                   {product.quantity} {product.unit}
                 </td>
-                <td className="py-4 text-slate-500">{product.expiry}</td>
-                <td className="py-4">
+                <td data-label="Expiry date" className="py-4 text-slate-500">{product.expiry}</td>
+                <td data-label="Status" className="py-4">
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${style}`}>
                     {getRemainingDaysLabel(days)}
                   </span>
@@ -621,9 +728,9 @@ function ExpiryPage({
     try {
       const success = await onUpdateQuantity(product.id, -amount)
 
-if (success) {
-  closeAction()
-}
+      if (success) {
+        closeAction()
+      }
     } catch {
       setActionError('Could not update stock. Please try again.')
     } finally {
@@ -864,17 +971,15 @@ if (success) {
           })}
 
           {sortedProducts.length === 0 && (
-            <div className="py-12 text-center">
-              <PackageCheck size={36} className="mx-auto mb-3 text-green-600" />
-              <p className="font-semibold">No products found</p>
-              <p className="mt-1 text-sm text-slate-500">
-                There are no products in this expiry category.
-              </p>
+            <div className="py-10 text-center text-slate-500">
+              No products match this filter.
             </div>
           )}
 
         </div>
+
       </div>
+
     </div>
   )
 }
@@ -883,11 +988,9 @@ function PlaceholderPage({ page }: { page: string }) {
   return (
     <div className="mx-auto max-w-7xl p-5 md:p-8">
       <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900">
-        <PackageCheck size={40} className="mx-auto mb-4 text-green-600" />
-        <h3 className="text-xl font-bold">{page}</h3>
+        <h2 className="text-xl font-bold">{page}</h2>
         <p className="mt-2 text-sm text-slate-500">
-          This section is planned for a later development step. Inventory,
-          Dashboard and Expiry Tracker are connected and working.
+          This section is not available yet.
         </p>
       </div>
     </div>

@@ -1,0 +1,5 @@
+# Only needed on your own computer for testing. NOT installed on the live server.
+-r requirements.txt
+pytest==9.2.0
+httpx==0.29.0
+pip-audit

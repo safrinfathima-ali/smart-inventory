@@ -1,0 +1,20 @@
+# Optional "Blueprint" for Render. The step-by-step guide uses the website buttons instead,
+# so you do not need this file unless you prefer it.
+services:
+  - type: web
+    name: smart-inventory-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SECRET_KEY
+        generateValue: true   # Render invents a long random value; nobody ever sees it
+      - key: DATABASE_URL
+        sync: false           # you paste the Neon address in the Render dashboard
+      - key: CORS_ORIGINS
+        sync: false           # you paste your frontend address in the Render dashboard

@@ -1,0 +1,13 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.sqlite3
+.env
+.env.*
+!.env.example
+.dev_secret_key
+backups/
+tests/
+alembic/versions/__pycache__/

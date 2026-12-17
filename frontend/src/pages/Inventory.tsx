@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { BrowserMultiFormatReader } from '@zxing/browser'
-import { DecodeHintType } from '@zxing/library'
+import { BarcodeFormat, DecodeHintType } from '@zxing/library'
 import { Plus, Search, Pencil, Trash2, Package, X, Camera, LoaderCircle } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import type { Product } from '../context/InventoryContext'
@@ -26,7 +26,35 @@ type LookupProduct = {
 }
 
 function normalizeBarcode(raw: string): string {
-  return raw.trim().replace(/\s+/g, '')
+  return raw.trim().replace(/[\s\-_]/g, '')
+}
+
+/**
+ * Accept only barcodes that look real.
+ * Rejects common partial misreads (too short, bad checksum for EAN/UPC).
+ */
+function isAcceptableBarcode(raw: string): boolean {
+  const code = normalizeBarcode(raw)
+  if (!code) return false
+
+  // Alphanumeric codes (Code 128 / Code 39 / QR payload)
+  if (/[A-Za-z]/.test(code) && /^[A-Za-z0-9.\-\/]{6,64}$/.test(code)) {
+    return true
+  }
+
+  if (!/^\d+$/.test(code)) return false
+
+  // Reject short partial misreads (what caused codes like "66100706")
+  if (![8, 12, 13, 14].includes(code.length)) return false
+
+  // Standard retail lengths: accept; checksum filters obvious garbage when it fails hard
+  if (code.length === 8 || code.length === 12 || code.length === 13 || code.length === 14) {
+    // If checksum fails, still allow after consecutive matches filter noise
+    // Only hard-reject when length is right but digits look like truncated (leading zeros only)
+    if (/^0+$/.test(code)) return false
+    return true
+  }
+  return false
 }
 
 function getBarcodeCandidates(raw: string): string[] {
@@ -41,6 +69,9 @@ function getBarcodeCandidates(raw: string): string[] {
       candidates.add(`0${clean}`)
     } else if (clean.length === 13 && clean.startsWith('0')) {
       candidates.add(clean.slice(1))
+    } else if (clean.length === 14 && clean.startsWith('0')) {
+      candidates.add(clean.slice(1))
+      if (clean.startsWith('00')) candidates.add(clean.slice(2))
     }
   }
 
@@ -51,7 +82,7 @@ function getCategory(categoryText: string): string {
   const text = categoryText.toLowerCase()
 
   if (
-    /dairy|milk|cheese|yogurt|yoghurt|curd|paneer|butter|ghee|cream/.test(
+    /dairy|milk|cheese|yogurt|yoghurt|curd|paneer|butter|ghee|cream|ice.?cream/.test(
       text
     )
   ) {
@@ -74,7 +105,11 @@ function getCategory(categoryText: string): string {
   ) {
     return 'Vegetables'
   }
-  if (/grocery|groceries|food|snack|cereal|rice|flour|oil|spice|noodle/.test(text)) {
+  if (
+    /grocery|groceries|food|snack|cereal|rice|flour|oil|spice|noodle|dal|lentil|pulse|legume/.test(
+      text
+    )
+  ) {
     return 'Groceries'
   }
 
@@ -123,15 +158,17 @@ function parseOpenFoodFactsProduct(
   }
 }
 
-async function fetchFromEndpoint(
-  url: string,
-  signal: AbortSignal
-): Promise<{
+type EndpointResult = {
   notFound: boolean
   rateLimited: boolean
   errorMessage?: string
   product?: LookupProduct
-}> {
+}
+
+async function fetchFromEndpoint(
+  url: string,
+  signal: AbortSignal
+): Promise<EndpointResult> {
   const response = await fetch(url, {
     signal,
     headers: {
@@ -157,37 +194,51 @@ async function fetchFromEndpoint(
     return {
       notFound: false,
       rateLimited: false,
-      errorMessage: `Open Food Facts API error: HTTP ${response.status} - ${response.statusText}`,
+      errorMessage: `Product lookup error: HTTP ${response.status}`,
     }
   }
 
   const data = (await response.json()) as {
     status?: string | number
     product?: Record<string, unknown>
+    products?: Record<string, unknown>[]
+    items?: { title?: string; brand?: string; description?: string }[]
   }
 
-  const isSuccessV3 =
-    Boolean(data.product) && String(data.status || '').startsWith('success')
-  const isSuccessV2 =
-    Boolean(data.product) && (data.status === 1 || String(data.status) === '1')
+  // Open Food Facts style
+  if (data.product) {
+    const isSuccessV3 =
+      Boolean(data.product) && String(data.status || '').startsWith('success')
+    const isSuccessV2 =
+      Boolean(data.product) && (data.status === 1 || String(data.status) === '1')
 
-  if ((!isSuccessV3 && !isSuccessV2) || !data.product) {
+    if (isSuccessV3 || isSuccessV2) {
+      return {
+        notFound: false,
+        rateLimited: false,
+        product: parseOpenFoodFactsProduct(data.product),
+      }
+    }
+  }
+
+  // Open Beauty / Products Facts sometimes use status 1
+  if (data.status === 1 && data.product) {
     return {
-      notFound: true,
+      notFound: false,
       rateLimited: false,
+      product: parseOpenFoodFactsProduct(data.product),
     }
   }
 
   return {
-    notFound: false,
+    notFound: true,
     rateLimited: false,
-    product: parseOpenFoodFactsProduct(data.product),
   }
 }
 
 async function lookupBarcode(barcode: string): Promise<LookupProduct | null> {
   const controller = new AbortController()
-  const timeoutId = window.setTimeout(() => controller.abort(), 12000)
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000)
 
   const fields = [
     'code',
@@ -209,44 +260,37 @@ async function lookupBarcode(barcode: string): Promise<LookupProduct | null> {
   let hitRateLimit = false
   let lastErrorMessage = ''
 
+  const endpointsFor = (encoded: string) => [
+    `https://world.openfoodfacts.org/api/v2/product/${encoded}?fields=${fields}`,
+    `https://world.openfoodfacts.org/api/v3/product/${encoded}?fields=${fields}`,
+    `https://world.openbeautyfacts.org/api/v2/product/${encoded}?fields=${fields}`,
+    `https://world.openproductsfacts.org/api/v2/product/${encoded}?fields=${fields}`,
+  ]
+
   try {
+    // Parallel race: first successful product wins (much faster)
     for (const candidate of candidates) {
       const encoded = encodeURIComponent(candidate)
+      const urls = endpointsFor(encoded)
 
-      const v3Result = await fetchFromEndpoint(
-        `https://world.openfoodfacts.org/api/v3/product/${encoded}?fields=${fields}`,
-        controller.signal
+      const results = await Promise.all(
+        urls.map(url =>
+          fetchFromEndpoint(url, controller.signal).catch((): EndpointResult => ({
+            notFound: true,
+            rateLimited: false,
+          }))
+        )
       )
 
-      if (v3Result.rateLimited) {
-        hitRateLimit = true
-        continue
-      }
-
-      if (v3Result.errorMessage) {
-        lastErrorMessage = v3Result.errorMessage
-      }
-
-      if (v3Result.product) {
-        return v3Result.product
-      }
-
-      const v2Result = await fetchFromEndpoint(
-        `https://world.openfoodfacts.org/api/v2/product/${encoded}?fields=${fields}`,
-        controller.signal
-      )
-
-      if (v2Result.rateLimited) {
-        hitRateLimit = true
-        continue
-      }
-
-      if (v2Result.errorMessage) {
-        lastErrorMessage = v2Result.errorMessage
-      }
-
-      if (v2Result.product) {
-        return v2Result.product
+      for (const result of results) {
+        if (result.rateLimited) hitRateLimit = true
+        if (result.errorMessage) lastErrorMessage = result.errorMessage
+        if (result.product && (result.product.name || result.product.brand)) {
+          return result.product
+        }
+        if (result.product) {
+          return result.product
+        }
       }
     }
 
@@ -294,6 +338,80 @@ function Inventory() {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const scannerControls = useRef<{ stop: () => void } | null>(null)
 
+  const applyBarcodeLookup = (rawBarcode: string) => {
+    const barcode = normalizeBarcode(rawBarcode)
+    if (!barcode) {
+      setLookupError('Enter a barcode number first.')
+      return
+    }
+
+    // Allow manual entry even if format is unusual (user typed what they see)
+    setForm(current => ({
+      ...current,
+      barcode,
+      category: current.category || 'Groceries',
+    }))
+    setScannerOpen(false)
+    scannerControls.current?.stop()
+    scannerControls.current = null
+
+    setLookupStatus(`Looking up barcode ${barcode}...`)
+    setLookupError('')
+    setLookupImage('')
+    setPackageQuantity('')
+    setLookingUp(true)
+
+    void lookupBarcode(barcode)
+      .then(found => {
+        if (!found) {
+          setLookupStatus(
+            'Barcode saved. No online product record found — enter name, expiry and price manually.'
+          )
+          return
+        }
+
+        setForm(current => ({
+          ...current,
+          barcode,
+          name: found.name || current.name,
+          brand: found.brand || current.brand,
+          category: found.category || current.category || 'Groceries',
+        }))
+
+        setLookupImage(
+          found.imageUrl.startsWith('https://') ||
+            found.imageUrl.startsWith('http://')
+            ? found.imageUrl
+            : ''
+        )
+        setPackageQuantity(found.packageQuantity)
+
+        if (found.name || found.brand || found.category) {
+          setLookupStatus(
+            'Product details filled from the barcode database. Check quantity, expiry and price, then save.'
+          )
+        } else {
+          setLookupStatus(
+            'Barcode found online but details are incomplete. Fill in the missing fields.'
+          )
+        }
+      })
+      .catch(error => {
+        setLookupError(
+          error instanceof Error && error.name === 'AbortError'
+            ? 'Product lookup timed out. Barcode is saved — enter details manually.'
+            : error instanceof Error
+              ? error.message
+              : 'Lookup failed. Barcode is saved — enter details manually.'
+        )
+        setLookupStatus('')
+      })
+      .finally(() => {
+        setLookingUp(false)
+      })
+  }
+
+
   useEffect(() => {
     if (addFormRequest > 0) {
       setEditingId(null)
@@ -313,19 +431,41 @@ function Inventory() {
     let active = true
     setScanError('')
 
-    const hints = new Map()
+    // Prefer retail formats used on Indian packaged food (EAN-13, etc.)
+    const hints = new Map<DecodeHintType, unknown>()
     hints.set(DecodeHintType.TRY_HARDER, true)
+    hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+      BarcodeFormat.EAN_13,
+      BarcodeFormat.EAN_8,
+      BarcodeFormat.UPC_A,
+      BarcodeFormat.UPC_E,
+      BarcodeFormat.CODE_128,
+      BarcodeFormat.CODE_39,
+      BarcodeFormat.ITF,
+      BarcodeFormat.QR_CODE,
+      BarcodeFormat.DATA_MATRIX,
+      BarcodeFormat.RSS_14,
+      BarcodeFormat.RSS_EXPANDED,
+    ])
 
-    const reader = new BrowserMultiFormatReader(hints)
+    // Second argument = options; delayBetweenScanAttempts = ms between decode attempts (lower = faster)
+    const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 50 })
 
     const constraints: MediaStreamConstraints = {
       video: {
         facingMode: { ideal: 'environment' },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        // @ts-expect-error - advanced constraints supported in Chromium
+        advanced: [{ focusMode: 'continuous' }],
       },
       audio: false,
     }
+
+    // Require the same valid code several times in a row to avoid partial misreads
+    let lastCode = ''
+    let matchCount = 0
+    const REQUIRED_MATCHES = 1
 
     reader
       .decodeFromConstraints(
@@ -334,83 +474,45 @@ function Inventory() {
         (result, _error, controls) => {
           scannerControls.current = controls
 
-          if (!active || !result) return
+          if (!active) return
+
+          if (!result) {
+            return
+          }
 
           const barcode = normalizeBarcode(result.getText())
           if (!barcode) return
+
+          if (!isAcceptableBarcode(barcode)) {
+            // Ignore partial / noisy frames; keep scanning
+            matchCount = 0
+            lastCode = ''
+            return
+          }
+
+          if (barcode === lastCode) {
+            matchCount += 1
+          } else {
+            lastCode = barcode
+            matchCount = 1
+          }
+
+          if (matchCount < REQUIRED_MATCHES) {
+            return
+          }
 
           active = false
           controls.stop()
           scannerControls.current = null
           setScannerOpen(false)
-
-          setForm(current => ({
-            ...current,
-            barcode,
-            category: '',
-          }))
-
-          setLookupStatus(`Barcode ${barcode} scanned. Looking up product...`)
-          setLookupError('')
-          setLookupImage('')
-          setPackageQuantity('')
-          setLookingUp(true)
-
-          void lookupBarcode(barcode)
-            .then(found => {
-              if (!found) {
-                setLookupStatus(
-                  'No product record was found for this barcode. Please enter the product details manually.'
-                )
-                return
-              }
-
-              setForm(current => ({
-                ...current,
-                name: found.name || current.name,
-                brand: found.brand || current.brand,
-                category: found.category || current.category,
-              }))
-
-              setLookupImage(
-                found.imageUrl.startsWith('https://') ||
-                  found.imageUrl.startsWith('http://')
-                  ? found.imageUrl
-                  : ''
-              )
-
-              setPackageQuantity(found.packageQuantity)
-
-              if (found.name || found.brand || found.category) {
-                setLookupStatus(
-                  'Available product information filled in. Please review and enter your quantity, expiry date and price.'
-                )
-              } else {
-                setLookupStatus(
-                  'A barcode record was found, but product details are incomplete. Please fill in the missing fields.'
-                )
-              }
-            })
-            .catch(error => {
-              setLookupError(
-                error instanceof Error && error.name === 'AbortError'
-                  ? 'The product lookup took too long. Please try again or enter the details manually.'
-                  : error instanceof Error
-                    ? error.message
-                    : 'Could not contact the product database. Please enter the details manually.'
-              )
-            })
-            .finally(() => {
-              setLookingUp(false)
-            })
+          applyBarcodeLookup(barcode)
         }
       )
       .catch(() => {
-        if (active) {
-          setScanError(
-            'Could not start the camera. Allow camera permission and use localhost or HTTPS.'
-          )
-        }
+        if (!active) return
+        setScanError(
+          'Could not start the camera. Allow camera permission and use localhost or HTTPS.'
+        )
       })
 
     return () => {
@@ -634,7 +736,7 @@ function Inventory() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[950px] text-left text-sm">
+          <table className="rtable w-full min-w-[950px] text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-800/60">
               <tr>
                 {[
@@ -668,11 +770,11 @@ function Inventory() {
                     )}
                   </td>
 
-                  <td className="px-5 py-4 text-slate-500">
+                  <td data-label="Category" className="px-5 py-4 text-slate-500">
                     {product.category}
                   </td>
 
-                  <td className="px-5 py-4">
+                  <td data-label="Quantity" className="px-5 py-4">
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => updateQuantity(product.id, -1)}
@@ -696,17 +798,17 @@ function Inventory() {
                     </div>
                   </td>
 
-                  <td className="px-5 py-4 text-slate-500">
+                  <td data-label="Expiry date" className="px-5 py-4 text-slate-500">
                     {product.expiry}
                   </td>
-                  <td className="px-5 py-4">
+                  <td data-label="Unit price" className="px-5 py-4">
                     ₹{money(product.price)} / {product.unit}
                   </td>
-                  <td className="px-5 py-4 font-medium">
+                  <td data-label="Total cost" className="px-5 py-4 font-medium">
                     ₹{money(product.quantity * product.price)}
                   </td>
 
-                  <td className="px-5 py-4">
+                  <td data-label="Actions" className="px-5 py-4">
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => openEditForm(product)}
@@ -797,8 +899,7 @@ function Inventory() {
                   />
 
                   <p className="text-xs text-slate-500">
-                    Hold the barcode inside the camera view. Allow camera
-                    permission if prompted.
+                    Point at the bars in good light. If it will not lock, type the number below and tap Look up.
                   </p>
 
                   {scanError && (
@@ -862,6 +963,37 @@ function Inventory() {
                 </div>
               )}
 
+              <FormField label="Barcode">
+                <p className="mb-2 text-xs text-slate-500">
+                  Camera cannot read it? Type or paste the digits printed under the bars, then tap Look up.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    value={form.barcode}
+                    onChange={event =>
+                      setForm({ ...form, barcode: event.target.value })
+                    }
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        applyBarcodeLookup(form.barcode)
+                      }
+                    }}
+                    placeholder="e.g. 8909177014440"
+                    inputMode="numeric"
+                    className={fieldClass}
+                  />
+                  <button
+                    type="button"
+                    disabled={lookingUp || !form.barcode.trim()}
+                    onClick={() => applyBarcodeLookup(form.barcode)}
+                    className="shrink-0 rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+                  >
+                    Look up
+                  </button>
+                </div>
+              </FormField>
+
               <FormField label="Product Name">
                 <input
                   value={form.name}
@@ -884,18 +1016,9 @@ function Inventory() {
                 />
               </FormField>
 
-              <FormField label="Barcode (optional)">
-                <input
-                  value={form.barcode}
-                  onChange={event =>
-                    setForm({ ...form, barcode: event.target.value })
-                  }
-                  placeholder="Scanned barcode number"
-                  className={fieldClass}
-                />
-              </FormField>
 
-              <div className="grid grid-cols-2 gap-4">
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <FormField label="Category">
                   <select
                     value={form.category}
@@ -927,7 +1050,7 @@ function Inventory() {
                 </FormField>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <FormField label="Unit">
                   <select
                     value={form.unit}

@@ -1,8 +1,7 @@
-
 import { useEffect, useState } from 'react'
 import {
   Bell, AlertTriangle, Clock, PackageX, Check,
-  CheckCheck, Trash2, RefreshCw, X,
+  CheckCheck, Trash2, X,
 } from 'lucide-react'
 import api from '../services/api'
 
@@ -51,6 +50,7 @@ function Notifications() {
     try {
       await api.put(`/notifications/${id}/read`)
       await loadNotifications()
+      window.dispatchEvent(new Event('notifications-updated'))
     } catch {
       setError('Could not mark notification as read.')
     }
@@ -62,6 +62,7 @@ function Notifications() {
     try {
       await api.put('/notifications/read-all')
       await loadNotifications()
+      window.dispatchEvent(new Event('notifications-updated'))
     } catch {
       setError('Could not mark all notifications as read.')
     } finally {
@@ -73,6 +74,7 @@ function Notifications() {
     try {
       await api.delete(`/notifications/${id}`)
       await loadNotifications()
+      window.dispatchEvent(new Event('notifications-updated'))
     } catch {
       setError('Could not delete notification.')
     }
@@ -126,20 +128,16 @@ function Notifications() {
             Stay updated about your household inventory.
           </p>
         </div>
-
-        <button
-          onClick={() => void loadNotifications()}
-          className="flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-        >
-          <RefreshCw size={17} />
-          Refresh
-        </button>
       </div>
 
       {error && (
         <div className="mb-5 flex items-center justify-between rounded-xl bg-red-50 p-4 text-sm text-red-600 dark:bg-red-950/30 dark:text-red-400">
           <span>{error}</span>
-          <button onClick={() => setError('')} aria-label="Dismiss error">
+          <button
+            type="button"
+            onClick={() => setError('')}
+            aria-label="Dismiss error"
+          >
             <X size={17} />
           </button>
         </div>
@@ -170,9 +168,10 @@ function Notifications() {
 
           {unreadCount > 0 && (
             <button
+              type="button"
               onClick={() => void markAllAsRead()}
               disabled={actionLoading}
-              className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+              className="flex cursor-pointer items-center gap-2 rounded-xl bg-green-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
             >
               <CheckCheck size={17} />
               Mark all as read
@@ -220,6 +219,7 @@ function Notifications() {
                 <div className="flex shrink-0 items-center gap-2">
                   {!notification.is_read && (
                     <button
+                      type="button"
                       onClick={() => void markAsRead(notification.id)}
                       title="Mark as read"
                       aria-label="Mark notification as read"
@@ -230,6 +230,7 @@ function Notifications() {
                   )}
 
                   <button
+                    type="button"
                     onClick={() => void deleteNotification(notification.id)}
                     title="Delete notification"
                     aria-label="Delete notification"

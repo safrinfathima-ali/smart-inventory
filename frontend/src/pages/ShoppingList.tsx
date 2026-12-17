@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -11,7 +10,6 @@ import {
   X,
   Package,
   Wallet,
-  RefreshCw,
 } from 'lucide-react'
 import api from '../services/api'
 import { useInventory } from '../context/InventoryContext'
@@ -68,7 +66,7 @@ function ShoppingList() {
   }
 
   useEffect(() => {
-    loadShoppingList()
+    void loadShoppingList()
   }, [])
 
   const addManualItem = async (e: FormEvent) => {
@@ -249,7 +247,7 @@ function ShoppingList() {
 
   const renderItems = (list: ShoppingItem[]) => (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[650px] text-left text-sm">
+      <table className="rtable w-full min-w-[650px] text-left text-sm">
         <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-800">
           <tr>
             <th className="px-5 py-4">Product</th>
@@ -279,13 +277,13 @@ function ShoppingList() {
                   )}
                 </td>
 
-                <td className="px-5 py-4">
+                <td data-label="Current stock" className="px-5 py-4">
                   {product
                     ? `${product.quantity} ${product.unit}`
                     : 'Unavailable'}
                 </td>
 
-                <td className="px-5 py-4">
+                <td data-label="Required quantity" className="px-5 py-4">
                   {editingId === item.id ? (
                     <div className="flex items-center gap-2">
                       <input
@@ -331,7 +329,7 @@ function ShoppingList() {
                   )}
                 </td>
 
-                <td className="px-5 py-4">
+                <td data-label="Stock status" className="px-5 py-4">
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
                     status === 'Out of Stock'
                       ? 'bg-red-100 text-red-700'
@@ -345,7 +343,7 @@ function ShoppingList() {
                   </span>
                 </td>
 
-                <td className="px-5 py-4">
+                <td data-label="Actions" className="px-5 py-4">
                   <div className="flex items-center gap-3">
                     {!item.is_purchased && (
                       <button
@@ -379,22 +377,23 @@ function ShoppingList() {
         <div>
           <h2 className="text-2xl font-bold">Shopping List</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Manage your household shopping and purchases.
+            Pending items are only products with stock less than 2 or that have already expired.
           </p>
         </div>
 
         <div className="flex gap-2">
           <button
-            onClick={() => loadShoppingList()}
-            className="flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold dark:border-slate-700"
+            type="button"
+            onClick={() => void loadShoppingList()}
+            className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white hover:bg-green-700"
           >
-            <RefreshCw size={17} />
-            Refresh
+            Refresh list
           </button>
 
           <button
+            type="button"
             onClick={() => setShowAdd(!showAdd)}
-            className="flex items-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white hover:bg-green-700"
+            className="flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold dark:border-slate-700"
           >
             <Plus size={18} />
             Add Product
@@ -491,7 +490,8 @@ function ShoppingList() {
         <div className="rounded-2xl border border-red-200 p-8 text-center text-red-600 dark:border-red-900">
           <p>{error}</p>
           <button
-            onClick={loadShoppingList}
+            type="button"
+            onClick={() => void loadShoppingList()}
             className="mt-4 rounded-lg bg-red-600 px-4 py-2 text-white"
           >
             Try Again
@@ -512,6 +512,7 @@ function ShoppingList() {
               <div className="p-10 text-center text-slate-500">
                 <ShoppingCart size={35} className="mx-auto mb-3 text-slate-300" />
                 <p className="font-semibold">No pending items.</p>
+                <p className="mt-1 text-sm text-slate-500">Items appear here automatically when stock is less than 2 or a product has expired.</p>
                 <p className="mt-1 text-sm">
                   Low-stock products will appear here automatically.
                 </p>

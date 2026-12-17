@@ -17,3 +17,15 @@ venv/
 node_modules/
 dist/
 .env
+# ---- Added for deployment (Stage 5/6) ----
+.env.*
+!.env.example
+**/.env.deploy
+backend/.dev_secret_key
+backend/backups/
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.pem
+*.key

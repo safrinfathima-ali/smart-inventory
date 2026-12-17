@@ -1,14 +1,15 @@
-
 from sqlalchemy import (
+    Boolean,
     Column,
+    DateTime,
+    Float,
+    ForeignKey,
     Integer,
     String,
-    DateTime,
-    ForeignKey,
-    Float,
-    Boolean,
+    false,
     text,
 )
+from sqlalchemy.orm import backref, relationship
 from sqlalchemy.sql import func
 
 from app.database import Base
@@ -18,10 +19,11 @@ class ShoppingItem(Base):
     __tablename__ = "shopping_items"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     product_id = Column(
         Integer,
-        ForeignKey("products.id"),
+        ForeignKey("products.id", ondelete="SET NULL"),
         nullable=True,
     )
 
@@ -45,10 +47,15 @@ class ShoppingItem(Base):
         Boolean,
         nullable=False,
         default=False,
-        server_default=text("0"),
+        server_default=false(),
     )
 
     date_added = Column(
         DateTime(timezone=True),
         server_default=func.now(),
+    )
+
+    user = relationship(
+        "User",
+        backref=backref("shopping_items", cascade="all, delete-orphan", passive_deletes=True),
     )

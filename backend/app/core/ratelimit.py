@@ -44,3 +44,9 @@ class RateLimiter:
 # 8 wrong passwords per 10 minutes per (address + email); 20 sign-ups per hour per address.
 login_failures = RateLimiter(max_events=8, window_seconds=600)
 signups = RateLimiter(max_events=20, window_seconds=3600)
+
+# Password reset: 5 e-mails per hour per e-mail address, 20 per hour per network address,
+# and 10 bad reset-link attempts per 10 minutes per network address.
+reset_requests_email = RateLimiter(max_events=5, window_seconds=3600)
+reset_requests_ip = RateLimiter(max_events=20, window_seconds=3600)
+reset_failures = RateLimiter(max_events=10, window_seconds=600)

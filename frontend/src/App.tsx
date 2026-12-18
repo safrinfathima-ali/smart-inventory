@@ -12,6 +12,7 @@ import Spending from './pages/Spending'
 import Notifications from './pages/Notifications'
 import SettingsPage from './pages/Settings'
 import Auth from './pages/Auth'
+import ResetPassword from './pages/ResetPassword'
 
 import { useInventory } from './context/InventoryContext'
 import type { Product } from './context/InventoryContext'
@@ -37,6 +38,17 @@ const pagePaths: Record<string, string> = {
   Notifications: '/notifications',
   Settings: '/settings',
 }
+
+// The password-reset e-mail links to  <site>/#reset-token=...  The token sits after the '#',
+// so it is never sent to any server. It is read once when the page loads, then removed
+// from the address bar so it does not stay in the browser history.
+function takeResetTokenFromAddress(): string | null {
+  const match = window.location.hash.match(/^#reset-token=([A-Za-z0-9._-]+)$/)
+  if (!match) return null
+  window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  return match[1]
+}
+const initialResetToken = takeResetTokenFromAddress()
 
 function pageForPath(pathname: string) {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
@@ -86,6 +98,7 @@ function App() {
   const [dark, setDark] = useState(false)
   const location = useLocation()
   const navigate = useNavigate()
+  const [resetToken, setResetToken] = useState<string | null>(initialResetToken)
   const currentPage = pageForPath(location.pathname)
   const activePage = currentPage ?? 'Dashboard'
   const setActivePage = (page: string) => navigate(pagePaths[page] ?? '/')
@@ -173,6 +186,10 @@ function App() {
   const addFromDashboard = () => {
     setActivePage('Inventory')
     requestAddProduct()
+  }
+
+  if (resetToken) {
+    return <ResetPassword token={resetToken} onFinished={() => setResetToken(null)} />
   }
 
   if (authLoading) {

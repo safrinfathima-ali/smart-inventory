@@ -105,7 +105,7 @@ def test_password_reset_never_returns_tokens(client, make_account):
     for email in (a.email, "nobody@example.com"):
         r = client.post("/api/auth/forgot-password", json={"email": email})
         assert r.status_code == 503 and "token" not in r.text.lower().replace("not available", "")
-    assert client.post("/api/auth/reset-password", json={"token": "x", "new_password": "NewPassword-77"}).status_code == 503
+    assert client.post("/api/auth/reset-password", json={"token": "x" * 20, "new_password": "NewPassword-77"}).status_code == 503
 
 
 def test_profile_picture_rules(client, make_account):

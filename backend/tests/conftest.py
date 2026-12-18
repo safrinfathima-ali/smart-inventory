@@ -43,8 +43,9 @@ def _schema():
 
 @pytest.fixture(autouse=True)
 def _clean():
-    ratelimit.login_failures._events.clear()
-    ratelimit.signups._events.clear()
+    for limiter in (ratelimit.login_failures, ratelimit.signups, ratelimit.reset_requests_email,
+                    ratelimit.reset_requests_ip, ratelimit.reset_failures):
+        limiter._events.clear()
     yield
     with engine.begin() as conn:
         if IS_SQLITE:

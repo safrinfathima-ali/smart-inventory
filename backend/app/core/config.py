@@ -115,3 +115,24 @@ CORS_ORIGINS = _resolve_cors_origins()
 
 # ── Limits ─────────────────────────────────────────────────────────────────
 MAX_REQUEST_BYTES = _int("MAX_REQUEST_BYTES", 8_000_000)  # largest request body accepted
+
+# ── Password-reset e-mail (sent through Brevo's HTTPS API; no SMTP ports needed) ──
+BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip()
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+EMAIL_FROM_ADDRESS = os.getenv("EMAIL_FROM_ADDRESS", "").strip()
+EMAIL_FROM_NAME = os.getenv("EMAIL_FROM_NAME", "Smart Inventory").strip() or "Smart Inventory"
+# Public address of the website. Reset links are built ONLY from this value, never from
+# the incoming request, so nobody can trick the server into e-mailing a link to another site.
+FRONTEND_URL = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+PASSWORD_RESET_EXPIRE_MINUTES = _int("PASSWORD_RESET_EXPIRE_MINUTES", 60)
+
+if IS_PRODUCTION:
+    if FRONTEND_URL and not FRONTEND_URL.startswith("https://"):
+        raise RuntimeError("FRONTEND_URL must start with https:// in production.")
+    if BREVO_API_URL != "https://api.brevo.com/v3/smtp/email":
+        raise RuntimeError("BREVO_API_URL must not be changed in production.")
+if EMAIL_FROM_ADDRESS and "@" not in EMAIL_FROM_ADDRESS:
+    raise RuntimeError("EMAIL_FROM_ADDRESS must be an e-mail address.")
+
+# Password reset only works when everything it needs is configured.
+PASSWORD_RESET_ENABLED = bool(BREVO_API_KEY and EMAIL_FROM_ADDRESS and FRONTEND_URL)

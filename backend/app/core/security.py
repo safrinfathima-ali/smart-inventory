@@ -6,7 +6,12 @@ from typing import Any
 import jwt
 from passlib.context import CryptContext
 
-from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY
+from app.core.config import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    ALGORITHM,
+    PASSWORD_RESET_EXPIRE_MINUTES,
+    SECRET_KEY,
+)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -32,13 +37,23 @@ def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = 
     to_encode = data.copy()
     now = datetime.now(timezone.utc)
     expire = now + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
-    to_encode.update({"exp": expire, "iat": now, "type": "access"})
+    to_encode.update({"exp": expire, "iat": now})
+    to_encode.setdefault("type", "access")
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
 def create_user_token(user) -> str:
     return create_access_token(
         {"sub": str(user.id), "pv": password_version(user.hashed_password)}
+    )
+
+
+def create_password_reset_token(user) -> str:
+    """Time-limited link token. It is tied to the CURRENT password, so it works once:
+    as soon as the password changes, the token stops matching and is rejected."""
+    return create_access_token(
+        {"sub": str(user.id), "pv": password_version(user.hashed_password), "type": "reset"},
+        expires_delta=timedelta(minutes=PASSWORD_RESET_EXPIRE_MINUTES),
     )
 
 

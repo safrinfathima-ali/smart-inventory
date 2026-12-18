@@ -72,8 +72,13 @@ class PasswordResetRequest(BaseModel):
 
 
 class PasswordResetConfirm(BaseModel):
-    token: str
+    token: str = Field(min_length=10, max_length=2000)
     new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def password_length(cls, value):
+        return _check_password_length(value)
 
 
 class UserSettingsUpdate(BaseModel):

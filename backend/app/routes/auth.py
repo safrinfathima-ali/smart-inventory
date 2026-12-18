@@ -1,12 +1,23 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
-from app.core.ratelimit import login_failures, signups
+from app.core.config import FRONTEND_URL, PASSWORD_RESET_ENABLED, PASSWORD_RESET_EXPIRE_MINUTES
+from app.core.mailer import build_reset_email, send_email
+from app.core.ratelimit import (
+    login_failures,
+    reset_failures,
+    reset_requests_email,
+    reset_requests_ip,
+    signups,
+)
 from app.core.security import (
+    create_password_reset_token,
     create_user_token,
+    decode_token,
     get_password_hash,
     pwd_context,
+    token_matches_password,
     verify_password,
 )
 from app.database import get_db
@@ -128,23 +139,77 @@ def change_password(
     }
 
 
-# Password reset by e-mail is switched off: this project has no e-mail service and
-# no "choose a new password" page yet. These endpoints never create or return reset
-# tokens. To enable it later, add an e-mail sender and a reset page first.
+# ── Password reset by e-mail ───────────────────────────────────────────────
+# 1. /forgot-password: always answers the same way, so nobody can find out which
+#    e-mail addresses have an account. If the account exists, a time-limited link is
+#    e-mailed. The link carries a signed token in the part after '#', which browsers
+#    never send to servers.
+# 2. /reset-password: checks the token and sets the new password (hashed with bcrypt).
+#    The token only works once and only before it expires.
 RESET_UNAVAILABLE = (
-    "Password reset by e-mail is not available yet. "
+    "Password reset by e-mail is not available right now. "
     "Please contact the person who runs this app to reset your password."
 )
+RESET_SENT = "If an account exists for that e-mail address, we have sent a link to reset the password."
+RESET_INVALID = "This reset link is invalid or has expired. Please request a new one."
+RESET_DONE = "Your password has been changed. You can now sign in."
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: PasswordResetRequest):
-    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESET_UNAVAILABLE)
+def forgot_password(
+    request: Request,
+    payload: PasswordResetRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    if not PASSWORD_RESET_ENABLED:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESET_UNAVAILABLE)
+
+    ip = _client_ip(request)
+    email = payload.email.lower()
+    if reset_requests_ip.is_blocked(ip) or reset_requests_email.is_blocked(email):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many reset requests. Please wait a while and try again.",
+        )
+    reset_requests_ip.record(ip)
+    reset_requests_email.record(email)
+
+    user = db.query(User).filter(User.email == email, User.is_active.is_(True)).first()
+    if user is not None:
+        link = f"{FRONTEND_URL}/#reset-token={create_password_reset_token(user)}"
+        subject, text, html = build_reset_email(user.name, link, PASSWORD_RESET_EXPIRE_MINUTES)
+        # Sent after the answer is returned, so the response time never reveals anything.
+        background_tasks.add_task(send_email, user.email, user.name, subject, text, html)
+    return {"message": RESET_SENT}
 
 
 @router.post("/reset-password")
-def reset_password(payload: PasswordResetConfirm):
-    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESET_UNAVAILABLE)
+def reset_password(request: Request, payload: PasswordResetConfirm, db: Session = Depends(get_db)):
+    if not PASSWORD_RESET_ENABLED:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESET_UNAVAILABLE)
+
+    ip = _client_ip(request)
+    if reset_failures.is_blocked(ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts. Please wait a few minutes and try again.",
+        )
+
+    data = decode_token(payload.token)  # also rejects expired tokens
+    user = None
+    if data is not None and data.get("type") == "reset":
+        try:
+            user = db.query(User).filter(User.id == int(data.get("sub")), User.is_active.is_(True)).first()
+        except (TypeError, ValueError):
+            user = None
+    if user is None or not token_matches_password(data, user):
+        reset_failures.record(ip)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=RESET_INVALID)
+
+    user.hashed_password = get_password_hash(payload.new_password)
+    db.commit()
+    return {"message": RESET_DONE}
 
 
 @router.patch("/settings", response_model=UserResponse)

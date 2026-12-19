@@ -118,7 +118,7 @@ MAX_REQUEST_BYTES = _int("MAX_REQUEST_BYTES", 8_000_000)  # largest request body
 
 # ── Password-reset e-mail (sent through Brevo's HTTPS API; no SMTP ports needed) ──
 BREVO_API_URL = os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip()
-BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip().strip("\"'").strip()
 EMAIL_FROM_ADDRESS = os.getenv("EMAIL_FROM_ADDRESS", "").strip()
 EMAIL_FROM_NAME = os.getenv("EMAIL_FROM_NAME", "Smart Inventory").strip() or "Smart Inventory"
 # Public address of the website. Reset links are built ONLY from this value, never from

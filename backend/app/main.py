@@ -6,7 +6,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.core.config import CORS_ORIGINS, IS_PRODUCTION, MAX_REQUEST_BYTES
+from app.core.config import CORS_ORIGINS, IS_PRODUCTION, MAX_REQUEST_BYTES, PASSWORD_RESET_ENABLED
+from app.core.mailer import describe_api_key
 from app.database import IS_SQLITE, Base, check_database, engine
 
 from app.models.user import User  # noqa: F401
@@ -32,6 +33,11 @@ async def lifespan(app: FastAPI):
         Base.metadata.create_all(bind=engine)  # PostgreSQL uses `alembic upgrade head`
     if IS_PRODUCTION and not CORS_ORIGINS:
         logger.warning("CORS_ORIGINS is empty: no website will be allowed to call this API.")
+    if PASSWORD_RESET_ENABLED:
+        level, message = describe_api_key()
+        getattr(logger, level)("Password reset e-mail is ON. %s", message)
+    else:
+        logger.info("Password reset e-mail is OFF (BREVO_API_KEY, EMAIL_FROM_ADDRESS and FRONTEND_URL must all be set).")
     yield
 
 

@@ -148,3 +148,57 @@ def test_sender_talks_to_the_provider_correctly(monkeypatch, caplog):
     server.shutdown()
     assert mailer.send_email("ann@example.com", "Ann", subject, text, html) is False  # provider unreachable
     assert secret not in caplog.text and "ann@example.com" not in caplog.text and "reset-token" not in caplog.text
+
+
+class _Reject(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        self.send_response(401)
+        self.end_headers()
+        # shaped like Brevo's real error answers, with things that must never reach a log
+        self.wfile.write(json.dumps({
+            "code": "unauthorized",
+            "message": "We have detected you are using an unrecognised IP address 203.0.113.9. "
+                       "Contact ann@example.com. key=the-secret-key-value-123",
+        }).encode())
+
+    def log_message(self, *a):
+        pass
+
+
+def test_brevo_reason_is_logged_but_secrets_are_not(monkeypatch, caplog):
+    server = HTTPServer(("127.0.0.1", 0), _Reject)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    secret = "the-secret-key-value-123"
+    monkeypatch.setattr(config, "BREVO_API_URL", f"http://127.0.0.1:{server.server_port}/v3/smtp/email")
+    monkeypatch.setattr(config, "BREVO_API_KEY", secret)
+    monkeypatch.setattr(config, "EMAIL_FROM_ADDRESS", "no-reply@example.com")
+    with caplog.at_level("ERROR", logger="smart_inventory.email"):
+        ok = mailer.send_email("ann@example.com", "Ann", "s", "t", "h")
+    server.shutdown()
+    assert ok is False
+    assert "HTTP 401" in caplog.text and "code=unauthorized" in caplog.text
+    assert "unrecognised IP address" in caplog.text  # Brevo's reason is now visible
+    assert secret not in caplog.text and "ann@example.com" not in caplog.text and "<email>" in caplog.text
+
+
+def test_api_key_format_hint(monkeypatch):
+    monkeypatch.setattr(config, "BREVO_API_KEY", "xkeysib-" + "a" * 40)
+    assert mailer.describe_api_key()[0] == "info"
+    monkeypatch.setattr(config, "BREVO_API_KEY", "xsmtpsib-" + "a" * 40)
+    level, text = mailer.describe_api_key()
+    assert level == "error" and "SMTP key" in text and "a" * 10 not in text
+    monkeypatch.setattr(config, "BREVO_API_KEY", "something-else")
+    assert mailer.describe_api_key()[0] == "warning"
+
+
+def test_quotes_around_the_key_are_ignored():
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "TEST_DATABASE_URL")}
+    env.update(ENVIRONMENT="development", SECRET_KEY="k" * 40, BREVO_API_KEY='  "abc123"  ')
+    out = subprocess.run([sys.executable, "-c", "from app.core import config; print(repr(config.BREVO_API_KEY))"],
+                         capture_output=True, text=True, env=env, cwd=str(__import__("pathlib").Path(__file__).resolve().parent.parent))
+    assert out.stdout.strip() == "'abc123'", out.stderr[-300:]
